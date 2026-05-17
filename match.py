@@ -167,11 +167,23 @@ _AUTOMATED_SENDER_PATTERNS = [
 
 # Nyckelord som "räddar" ett mejl från automatisk-avsändare-skip.
 # Om något av dessa finns i ämnet → skicka till Claude ändå.
+# Inkluderar både konsultuppdrag och jobbsajt-alerts (LinkedIn, Indeed,
+# Jobbsafari, Arbetsförmedlingen, The Hub, Cinode, Wise IT, etc).
+# Substring-matching: "job" fångar även "jobb", "jobs", "jobba".
 _JOB_HINT_KEYWORDS = [
-    "uppdrag", "konsult", "projektledare", "rte", "release train",
-    "delivery manager", "scrum master", "agile", "safe", "söker",
-    "manager", "engineer", "lead", "coach", "position", "tjänst",
-    "rekryterar", "rekrytering", "looking for", "we are hiring",
+    # Svenska — uppdrag/anställning
+    "uppdrag", "konsult", "tjänst", "ledig tjänst", "roll",
+    "rekryterar", "rekrytering", "söker", "jobb",
+    # Svenska — roller (för dokumentation; matchar även via substring/konstituenter)
+    "projektledare", "uppdragsledare",
+    # Engelska — generella jobb-/uppdragsord
+    "job", "role", "position", "opportunity", "hiring",
+    "assignment", "looking for", "we are hiring",
+    # Engelska — roller (LinkedIn/Indeed-alerts pratar dessa termer)
+    "rte", "release train", "release train engineer",
+    "delivery manager", "scrum master", "agile coach",
+    "project manager", "agilist",
+    "manager", "engineer", "lead", "coach", "agile", "safe",
 ]
 
 
@@ -203,21 +215,41 @@ def _validate_prefilter() -> bool:
         return {"subject": subject, "from": {"emailAddress": {"address": sender}}}
 
     cases = [
-        # (mejl, förväntat_skip, beskrivning)
+        # === Tydliga nyhetsbrev/automatik ska SKIPPAS ===
         (mk("📰 Konsultnyheter vecka 20", "info@cinode.com"),
          True,  "nyhetsbrev med emoji-markör"),
         (mk("Weekly Report for JLC", "noreply@md.getsentry.com"),
          True,  "noreply + 'weekly report' i ämne"),
+        (mk("Important information", "noreply@bank.se"),
+         True,  "noreply + vag ämnesrad → skip"),
+        (mk("Månadens nyhetsbrev från oss", "info@firma.se"),
+         True,  "ämnesmarkör 'månadens' eller 'nyhetsbrev'"),
+
+        # === Direkt-uppdrag från personer ska PASSERA ===
         (mk("Release Train Engineer till finansbolag", "maria@techconsult.se"),
          False, "riktig uppdragsförfrågan från person"),
-        (mk("New jobs: Project Manager in Stockholm", "noreply@linkedin.com"),
-         False, "noreply MEN job-keyword i ämne räddar"),
-        (mk("Important information", "noreply@bank.se"),
-         True,  "noreply + vagn ämnesrad → skip"),
         (mk("Vi söker en uppdragsledare", "rekryterare@firma.se"),
-         False, "person-avsändare + uppdragsord → pass"),
-        (mk("Månadens nyhetsbrev från oss", "info@firma.se"),
-         True,  "ämnesmarkör 'månadens' OCH 'nyhetsbrev'"),
+         False, "person-avsändare + uppdragsord"),
+
+        # === Jobbsajt-alerts från automatiska adresser (auto-forward eller direkt) ===
+        (mk("New Project Manager jobs in Gothenburg", "noreply@linkedin.com"),
+         False, "LinkedIn noreply + 'manager'/'job' i ämne → pass"),
+        (mk("Agile Coach role matches your profile", "jobs-noreply@linkedin.com"),
+         False, "LinkedIn jobs-noreply + 'agile'/'coach'/'role' → pass"),
+        (mk("Nya jobb för Release Train Engineer", "notification@indeed.com"),
+         False, "Indeed notification + 'jobb'/'release train' → pass"),
+
+        # === Manuellt forwardade jobbalerts från Gmail (Johan klickar Forward) ===
+        # Sender blir johan@jaernfoten.se (Johans Gmail) — inte automated → passerar
+        # oavsett ämne, så länge nyhetsbrev-markörer saknas.
+        (mk("Fwd: New Project Manager jobs in Gothenburg", "johan@jaernfoten.se"),
+         False, "Manuell Fwd från Gmail → person-avsändare → pass"),
+        (mk("VB: Agile Coach role at Spotify", "johan@jaernfoten.se"),
+         False, "Manuell VB (Outlook-svenska) → person-avsändare → pass"),
+        (mk("Fwd:", "johan@jaernfoten.se"),
+         False, "Forward utan ämnesinfo — sender räddar"),
+        (mk("Fwd: 📰 Konsultnyheter vecka 20", "johan@jaernfoten.se"),
+         True,  "Manuellt forwardat nyhetsbrev — ämnesmarkör skippar fortfarande"),
     ]
     fails = 0
     for email, expected_skip, desc in cases:
