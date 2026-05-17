@@ -1,11 +1,25 @@
-name: Marknadsanalys (veckovis)
+# ============================================================================
+# Experimental pipeline — intentionally disabled until validated
+#
+# market_analysis.py är en strategisk veckorapport (jämför PL- och RTE-CV
+# mot marknadens annonser). Den är funktionell men inte tillräckligt
+# genomarbetad för schemalagd drift — vi vill validera output-kvalitet,
+# söktermer och kostnadsbeteende manuellt först.
+#
+# Manuell körning:
+#   gh workflow run "Marknadsanalys (experimentell)" -R cola500/job-scraper
+# Eller via Actions-fliken på GitHub → "Run workflow".
+#
+# För att åter-aktivera schedule: avkommentera raderna i `on:`-blocket nedan.
+# ============================================================================
+name: Marknadsanalys (experimentell)
 
 on:
-  # Kör varje måndag kl 07:30 svensk tid
-  schedule:
-    - cron: "30 6 * * 1"
+  # Schedule INAKTIVERAD — endast manuell trigger via workflow_dispatch.
+  # När den ska aktiveras igen: avkommentera de två raderna nedan.
+  # schedule:
+  #   - cron: "30 6 * * 1"   # varje måndag kl 07:30 svensk tid
 
-  # Manuell trigger för testning
   workflow_dispatch:
 
 jobs:
