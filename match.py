@@ -147,6 +147,91 @@ def select_cv(text: str) -> tuple[str, str]:
     return CV_PL, "Projektledare"
 
 
+# ── Lokal prefilter: hoppa Claude för uppenbart icke-uppdrag-mejl ──────────
+# Sparar API-kostnad genom att INTE skicka nyhetsbrev/automatik till Claude.
+# Konservativ design — föredrar false positive (skicka onödigt till Claude)
+# framför false negative (missa ett uppdrag).
+
+# Tydliga nyhetsbrev-/automatik-markörer i ämnesraden — skippa oavsett avsändare.
+_NEWSLETTER_SUBJECT_MARKERS = [
+    "📰", "nyhetsbrev", "newsletter", "weekly report", "weekly digest",
+    "veckans", "månadens", "monthly digest", "your weekly",
+]
+
+# Avsändar-mönster som ofta är automatik. Skippas bara om ämnesraden saknar
+# job-keywords (annars kan det vara t.ex. LinkedIn-jobbnotis från noreply@).
+_AUTOMATED_SENDER_PATTERNS = [
+    "noreply", "no-reply", "donotreply", "do-not-reply",
+    "newsletter@", "notification@", "alerts@",
+]
+
+# Nyckelord som "räddar" ett mejl från automatisk-avsändare-skip.
+# Om något av dessa finns i ämnet → skicka till Claude ändå.
+_JOB_HINT_KEYWORDS = [
+    "uppdrag", "konsult", "projektledare", "rte", "release train",
+    "delivery manager", "scrum master", "agile", "safe", "söker",
+    "manager", "engineer", "lead", "coach", "position", "tjänst",
+    "rekryterar", "rekrytering", "looking for", "we are hiring",
+]
+
+
+def is_likely_noise(email: dict) -> tuple[bool, str]:
+    """Snabb lokal heuristik. Returnerar (skip, reason).
+    True = mejlet är troligen INTE ett uppdrag → hoppa Claude-anropet."""
+    subject = email.get("subject", "") or ""
+    sender  = (email.get("from", {}).get("emailAddress", {}).get("address", "") or "").lower()
+    subject_lower = subject.lower()
+
+    for marker in _NEWSLETTER_SUBJECT_MARKERS:
+        if marker in subject_lower:
+            return True, f"ämnesmarkör: '{marker}'"
+
+    is_automated = any(pat in sender for pat in _AUTOMATED_SENDER_PATTERNS)
+    if is_automated:
+        has_job_hint = any(kw in subject_lower for kw in _JOB_HINT_KEYWORDS)
+        if not has_job_hint:
+            return True, "automatisk avsändare utan job-keyword i ämnet"
+
+    return False, ""
+
+
+def _validate_prefilter() -> bool:
+    """Smoke-test för is_likely_noise. Kör med:
+        python -c "import match; assert match._validate_prefilter()"
+    """
+    def mk(subject: str, sender: str) -> dict:
+        return {"subject": subject, "from": {"emailAddress": {"address": sender}}}
+
+    cases = [
+        # (mejl, förväntat_skip, beskrivning)
+        (mk("📰 Konsultnyheter vecka 20", "info@cinode.com"),
+         True,  "nyhetsbrev med emoji-markör"),
+        (mk("Weekly Report for JLC", "noreply@md.getsentry.com"),
+         True,  "noreply + 'weekly report' i ämne"),
+        (mk("Release Train Engineer till finansbolag", "maria@techconsult.se"),
+         False, "riktig uppdragsförfrågan från person"),
+        (mk("New jobs: Project Manager in Stockholm", "noreply@linkedin.com"),
+         False, "noreply MEN job-keyword i ämne räddar"),
+        (mk("Important information", "noreply@bank.se"),
+         True,  "noreply + vagn ämnesrad → skip"),
+        (mk("Vi söker en uppdragsledare", "rekryterare@firma.se"),
+         False, "person-avsändare + uppdragsord → pass"),
+        (mk("Månadens nyhetsbrev från oss", "info@firma.se"),
+         True,  "ämnesmarkör 'månadens' OCH 'nyhetsbrev'"),
+    ]
+    fails = 0
+    for email, expected_skip, desc in cases:
+        skip, reason = is_likely_noise(email)
+        ok = skip == expected_skip
+        mark = "✓" if ok else "✗ FEL"
+        verdict = "SKIP" if skip else "PASS"
+        why = f" ({reason})" if reason else ""
+        if not ok: fails += 1
+        print(f"   {mark}  [{verdict}] {desc}{why}")
+    print(f"\n{'   ✅ Alla passerade' if fails == 0 else f'   ❌ {fails} fel'}")
+    return fails == 0
+
+
 def _validate_keyword_matching() -> bool:
     """Smoke-test för select_cv. Returnerar True om alla cases passerar.
     Kör med:
@@ -386,8 +471,18 @@ def main():
     print(f"   Analyserar {len(emails)} mejl...")
 
     matches = []
+    skipped_noise = 0
     for email in emails:
-        print(f"   Analyserar: {email.get('subject','?')[:60]}")
+        subject = email.get("subject", "?")
+        print(f"   Analyserar: {subject[:60]}")
+
+        # Billig lokal prefilter — undvik onödiga Claude-anrop
+        skip, reason = is_likely_noise(email)
+        if skip:
+            print(f"   ⏭  Hoppar (prefilter: {reason}) — ingen API-kostnad")
+            skipped_noise += 1
+            continue
+
         try:
             result = match_with_claude(email)
         except BudgetExceeded as e:
@@ -402,6 +497,13 @@ def main():
             matches.append(result)
         else:
             print(f"   → Inte relevant, hoppar över")
+
+    # No-op-väg: inga matchningar = ingen rapport och inget mejl.
+    if not matches:
+        print("\n📭 No relevant job emails found — skipping Claude analysis and report send")
+        print(f"   ({len(emails)} mejl hämtade, {skipped_noise} prefiltrerade, 0 uppdrag identifierade)")
+        print_run_summary()
+        return
 
     html = build_report(matches)
 
