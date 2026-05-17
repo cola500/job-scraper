@@ -1,0 +1,38 @@
+name: CV-matchning
+
+on:
+  # Kör varje vardag kl 07:00 svensk tid (06:00 UTC vintertid / 05:00 UTC sommartid)
+  schedule:
+    - cron: "0 6 * * 1-5"
+
+  # Tillåt manuell körning från Actions-fliken (bra för testning!)
+  workflow_dispatch:
+
+jobs:
+  match:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checka ut kod
+        uses: actions/checkout@v4
+
+      - name: Sätt upp Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installera beroenden
+        run: pip install requests msal
+
+      - name: Kör CV-matchning
+        env:
+          MS_CLIENT_ID:     ${{ secrets.MS_CLIENT_ID }}
+          MS_TENANT_ID:     ${{ secrets.MS_TENANT_ID }}
+          MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EMAIL_TO:         ${{ secrets.EMAIL_TO }}
+          EMAIL_FROM:       ${{ secrets.EMAIL_FROM }}
+          MAILBOX_UPN:      ${{ secrets.MAILBOX_UPN }}
+          SMTP_USER:        ${{ secrets.SMTP_USER }}
+          SMTP_PASS:        ${{ secrets.SMTP_PASS }}
+        run: python match.py

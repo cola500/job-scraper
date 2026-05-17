@@ -1,0 +1,22 @@
+# Secrets — får ALDRIG committas
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Genererade rapporter
+test_report.html
+test_market_report.html
+
+# macOS
+.DS_Store
+
+# Lokala arkiv (gamla kopior, inte källkod)
+files.zip
+files/

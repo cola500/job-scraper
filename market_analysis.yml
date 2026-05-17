@@ -1,0 +1,35 @@
+name: Marknadsanalys (veckovis)
+
+on:
+  # Kör varje måndag kl 07:30 svensk tid
+  schedule:
+    - cron: "30 6 * * 1"
+
+  # Manuell trigger för testning
+  workflow_dispatch:
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checka ut kod
+        uses: actions/checkout@v4
+
+      - name: Sätt upp Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installera beroenden
+        run: pip install requests beautifulsoup4
+
+      - name: Kör marknadsanalys
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EMAIL_TO:          ${{ secrets.EMAIL_TO }}
+          EMAIL_FROM:        ${{ secrets.EMAIL_FROM }}
+          SMTP_USER:         ${{ secrets.SMTP_USER }}
+          SMTP_PASS:         ${{ secrets.SMTP_PASS }}
+          SEARCH_TERMS:      ${{ secrets.SEARCH_TERMS }}
+        run: python market_analysis.py

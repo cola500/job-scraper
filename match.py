@@ -1,0 +1,456 @@
+"""
+CV-matcher: Hämtar olästa mejl från Office 365 och matchar mot CV via Claude API.
+Skickar sedan en sammanfattning per mejl.
+
+Användning:
+    python match.py            # Normalt läge — kräver alla secrets
+    python match.py --test     # Testläge — hoppar över Graph API, använder TEST_EMAILS
+"""
+
+import argparse
+import os
+import json
+import re
+import smtplib
+import sys
+import requests
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from datetime import datetime, timedelta, timezone
+
+from claude_client import (
+    call_claude,
+    print_call_summary,
+    print_run_summary,
+    BudgetExceeded,
+)
+
+# Läs .env automatiskt om python-dotenv finns installerat.
+# I GitHub Actions injiceras secrets direkt som env vars, så där behövs det inte.
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+# ── Konfiguration (sätts via GitHub Secrets eller .env) ─────────────────────
+# Valfria på modulnivå så att --test fungerar utan Graph-secrets.
+# Validering sker i funktionerna som faktiskt använder dem.
+MS_CLIENT_ID      = os.environ.get("MS_CLIENT_ID")
+MS_TENANT_ID      = os.environ.get("MS_TENANT_ID")
+MS_CLIENT_SECRET  = os.environ.get("MS_CLIENT_SECRET")
+ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
+EMAIL_TO          = os.environ.get("EMAIL_TO", "")
+EMAIL_FROM        = os.environ.get("EMAIL_FROM", EMAIL_TO)
+# Mailbox som Graph API ska läsa. Defaultar till EMAIL_TO eftersom det
+# vanligen är samma adress. Måste vara en User Principal Name (UPN).
+MAILBOX_UPN       = os.environ.get("MAILBOX_UPN", EMAIL_TO)
+
+TEST_REPORT_PATH  = os.path.join(os.path.dirname(__file__), "test_report.html")
+
+# Modell + per-fil-tak. Globala budget-cap finns i claude_client.py.
+CLAUDE_MODEL          = os.environ.get("CLAUDE_MODEL", "claude-sonnet-4-20250514")
+MAX_EMAILS_PER_RUN    = int(os.environ.get("MAX_EMAILS_PER_RUN",    "20"))
+# Mailbody trunkeras innan Claude — 1500 tecken räcker normalt för
+# klassificering och poängsättning. Halverar input-kostnaden per mejl.
+MAX_MAIL_BODY_CHARS   = int(os.environ.get("MAX_MAIL_BODY_CHARS",   "1500"))
+
+# Läs in båda CV-versionerna
+def _read(filename):
+    path = os.path.join(os.path.dirname(__file__), filename)
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+CV_PL  = _read("cv_pl.md")   # Projektledare / Uppdragsledare
+CV_RTE = _read("cv_rte.md")  # Release Train Engineer / Delivery Manager
+
+# ── Testdata för --test-läge (mimar Microsoft Graph API:s svarsstruktur) ────
+TEST_EMAILS = [
+    {
+        "subject": "Release Train Engineer sökes till stort SAFe-program i Göteborg",
+        "from": {"emailAddress": {"address": "recruiter@konsultbolaget.se"}},
+        "receivedDateTime": "2026-05-17T08:15:00Z",
+        "bodyPreview": "RTE för agilt tåg med 8 team...",
+        "body": {
+            "contentType": "text",
+            "content": (
+                "Hej!\n\n"
+                "Vi söker en erfaren Release Train Engineer till ett stort uppdrag hos vår kund "
+                "inom fordonsindustrin i Göteborg. Du kommer att leda ett Agile Release Train "
+                "med 8 team och ansvara för PI Planning, beroendehantering och Lean-Agile coaching.\n\n"
+                "Krav:\n"
+                "- SAFe RTE-certifiering\n"
+                "- Minst 5 års erfarenhet av Scaled Agile\n"
+                "- Erfarenhet av PI Planning för stora ART:ar\n"
+                "- Flytande svenska och engelska\n\n"
+                "Start: omgående. Omfattning: 100%. Plats: Göteborg (hybrid).\n\n"
+                "Mvh,\nAnna Andersson\nKonsultbolaget AB"
+            ),
+        },
+    },
+    {
+        "subject": "Senior Projektledare till digitaliseringsprojekt hos myndighet",
+        "from": {"emailAddress": {"address": "uppdrag@brainville.se"}},
+        "receivedDateTime": "2026-05-17T09:42:00Z",
+        "bodyPreview": "Uppdragsledare för digitalisering hos offentlig sektor...",
+        "body": {
+            "contentType": "text",
+            "content": (
+                "Hej Johan,\n\n"
+                "Vi har ett uppdrag som kan passa dig — senior projektledare/uppdragsledare "
+                "för ett digitaliseringsprojekt hos en svensk myndighet. Uppdraget innebär att "
+                "leda ett tvärfunktionellt team om ca 12 personer och ansvara för leverans, "
+                "styrning och stakeholder-kommunikation.\n\n"
+                "Önskade kvalifikationer:\n"
+                "- Minst 10 års erfarenhet som projektledare\n"
+                "- Erfarenhet av offentlig sektor\n"
+                "- IPMA- eller PMP-certifiering\n"
+                "- God förståelse för både agila och traditionella metoder\n\n"
+                "Start: 1 juni 2026. Omfattning: 80–100%. Plats: Stockholm (2 dagar/vecka på plats).\n\n"
+                "Hör av dig om det låter intressant!\n\nMvh,\nErik Eriksson"
+            ),
+        },
+    },
+    {
+        "subject": "Nyhetsbrev: De 5 hetaste trenderna inom AI 2026",
+        "from": {"emailAddress": {"address": "newsletter@techblog.se"}},
+        "receivedDateTime": "2026-05-17T06:00:00Z",
+        "bodyPreview": "Veckans nyhetsbrev från TechBlog...",
+        "body": {
+            "contentType": "html",
+            "content": (
+                "<html><body>"
+                "<h1>Veckans nyhetsbrev från TechBlog</h1>"
+                "<p>I detta nummer: AI-trender 2026, nya språkmodeller och mer.</p>"
+                "<p>Läs mer på vår blogg.</p>"
+                "</body></html>"
+            ),
+        },
+    },
+]
+
+
+RTE_KEYWORDS = [
+    "rte", "release train", "safe", "scaled agile", "agile release",
+    "art", "delivery manager", "scrum master", "chief scrum",
+    "pi planning", "lean agile", "agilt tåg",
+]
+
+# Pre-kompilera regex med \b word boundaries så "art" inte matchar "smart",
+# "safe" inte matchar "safer" osv. Fraser ("release train") matchas literalt
+# men fortfarande med boundary i bägge ändar.
+_RTE_PATTERNS = [
+    re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE)
+    for kw in RTE_KEYWORDS
+]
+
+
+def select_cv(text: str) -> tuple[str, str]:
+    """Väljer rätt CV-version baserat på uppdragstextens innehåll.
+    Matchar nyckelord som hela ord/fraser, inte som substrings."""
+    if any(p.search(text) for p in _RTE_PATTERNS):
+        return CV_RTE, "RTE/Delivery Manager"
+    return CV_PL, "Projektledare"
+
+
+def _validate_keyword_matching() -> bool:
+    """Smoke-test för select_cv. Returnerar True om alla cases passerar.
+    Kör med:
+        python -c "import match; assert match._validate_keyword_matching()"
+    """
+    cases = [
+        # (text, förväntad CV-label)
+        ("smart startup safer workflow",       "Projektledare"),         # ska INTE trigga RTE
+        ("SAFe Release Train Engineer",        "RTE/Delivery Manager"),  # rena RTE-nyckelord
+        ("ART coordination för en feature",    "RTE/Delivery Manager"),  # ART som eget ord
+        ("Vi söker en pi planning-facilitator","RTE/Delivery Manager"),  # fras med bindestreck
+        ("Senior projektledare till bank",     "Projektledare"),         # rent PL
+        ("startup-coach för scaleups",         "Projektledare"),         # "art" i "start" får inte trigga
+        ("Erfarenhet av delivery manager",     "RTE/Delivery Manager"),  # fras
+    ]
+    fails = 0
+    for text, expected in cases:
+        _, got = select_cv(text)
+        ok = got == expected
+        mark = "✓" if ok else "✗ FEL"
+        if not ok: fails += 1
+        print(f"   {mark}  '{text[:50]:50s}' → {got}  (väntade: {expected})")
+    print(f"\n{'   ✅ Alla passerade' if fails == 0 else f'   ❌ {fails} fel'}")
+    return fails == 0
+
+
+# ── Microsoft Graph: hämta access token ─────────────────────────────────────
+def get_graph_token() -> str:
+    missing = [k for k, v in {
+        "MS_CLIENT_ID": MS_CLIENT_ID,
+        "MS_TENANT_ID": MS_TENANT_ID,
+        "MS_CLIENT_SECRET": MS_CLIENT_SECRET,
+    }.items() if not v]
+    if missing:
+        raise RuntimeError(
+            f"Microsoft Graph-secrets saknas: {', '.join(missing)}. "
+            "Sätt dem som env vars eller kör med --test."
+        )
+    url = f"https://login.microsoftonline.com/{MS_TENANT_ID}/oauth2/v2.0/token"
+    resp = requests.post(url, data={
+        "grant_type":    "client_credentials",
+        "client_id":     MS_CLIENT_ID,
+        "client_secret": MS_CLIENT_SECRET,
+        "scope":         "https://graph.microsoft.com/.default",
+    })
+    resp.raise_for_status()
+    return resp.json()["access_token"]
+
+
+# ── Microsoft Graph: hämta olästa mejl från senaste 24h ─────────────────────
+def fetch_emails(token: str) -> list[dict]:
+    if not MAILBOX_UPN:
+        raise RuntimeError(
+            "MAILBOX_UPN (eller EMAIL_TO) saknas — Graph API behöver veta vilken "
+            "mailbox som ska läsas. Sätt MAILBOX_UPN=johan@dindomän.com i .env."
+        )
+    # client_credentials-flödet har ingen "me" — måste peka på en specifik
+    # mailbox via dess UPN (User Principal Name, oftast e-postadressen).
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    url = (
+        f"https://graph.microsoft.com/v1.0/users/{MAILBOX_UPN}/messages"
+        f"?$filter=isRead eq false and receivedDateTime ge {since}"
+        "&$select=subject,from,bodyPreview,body,receivedDateTime"
+        "&$top=20"
+        "&$orderby=receivedDateTime desc"
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    resp = requests.get(url, headers=headers)
+    resp.raise_for_status()
+    return resp.json().get("value", [])
+
+
+# ── Claude API: matcha ett uppdrag mot CV ───────────────────────────────────
+def match_with_claude(email: dict) -> dict | None:
+    subject = email.get("subject", "(inget ämne)")
+    sender  = email.get("from", {}).get("emailAddress", {}).get("address", "")
+    body    = email.get("body", {}).get("content", email.get("bodyPreview", ""))
+
+    # Rensa HTML om det finns
+    if "<html" in body.lower() or "<body" in body.lower():
+        import re
+        body = re.sub(r"<[^>]+>", " ", body)
+        body = re.sub(r"\s+", " ", body).strip()
+
+    cv_text, cv_label = select_cv(f"{subject} {body}")
+
+    # Statisk del — instruktioner + CV + JSON-schema. Identisk per CV-variant
+    # över alla mejl i samma körning → cacha så vi slipper betala fullt pris
+    # för CV-prefixet på mejl 2 och framåt.
+    cache_prefix = f"""Du är en karriärassistent. Du kommer att analysera ett konsultmejl och avgöra om det är ett uppdrag/jobbmöjlighet.
+
+VIKTIGT: Bedöm baserat på MEJLETS INNEHÅLL, inte på vem avsändaren är.
+Uppdrag kan komma direkt från en extern rekryterare, men också via vidarebefordring
+(då kan From-adressen vara användaren själv eller en kollega), från interna
+distribution-listor eller från no-reply-adresser. Avsändaridentiteten är aldrig
+avgörande — det är innehållet som räknas.
+
+Ett mejl är ett uppdrag om innehållet beskriver en konkret rollförfrågan:
+roll/titel, kompetenskrav, omfattning, plats, eller startdatum. Nyhetsbrev,
+marknadsföring, statusrapporter och allmänna informationsmejl är INTE uppdrag.
+
+KANDIDATENS CV ({cv_label}):
+{cv_text}
+
+SVARSFORMAT:
+Om mejlet INTE är ett uppdrag/jobbmöjlighet, svara exakt: INTE_RELEVANT
+
+Om det är ett uppdrag, svara med JSON (inget annat, inga markdown-kodblock):
+{{
+  "ar_uppdrag": true,
+  "poang": <1-10>,
+  "motivering": "<2-3 meningar om varför/varför inte du matchar>",
+  "uppdragstyp": "<kort beskrivning av rollen>",
+  "nyckelkrav": ["<krav1>", "<krav2>", "<krav3>"]
+}}"""
+
+    # Dynamisk del — det här mejlet specifikt.
+    dynamic = f"""MEJL ATT ANALYSERA:
+Ämne: {subject}
+Från: {sender}
+Innehåll:
+{body[:MAX_MAIL_BODY_CHARS]}"""
+
+    text, stats = call_claude(
+        model=CLAUDE_MODEL,
+        prompt=dynamic,
+        cache_prefix=cache_prefix,
+        max_tokens=1000,
+    )
+    print_call_summary(stats, label=f"mejl '{subject[:30]}'")
+    text = text.strip()
+    # Claude wrappar ofta JSON i ```json...``` även när vi ber om bara JSON.
+    text = text.replace("```json", "").replace("```", "").strip()
+
+    if text == "INTE_RELEVANT":
+        return None
+
+    try:
+        data = json.loads(text)
+        data["subject"]   = subject
+        data["sender"]    = sender
+        data["received"]  = email.get("receivedDateTime", "")
+        data["cv_used"]   = cv_label
+        return data
+    except json.JSONDecodeError as e:
+        # Skilj på "verkligen inte relevant" och "parse-fel" i loggen.
+        print(f"   ⚠️  JSON-parse-fel för '{subject[:60]}': {e}")
+        print(f"   Råsvar (första 200 tkn): {text[:200]!r}")
+        return None
+
+
+# ── Bygg HTML-rapport ────────────────────────────────────────────────────────
+def build_report(matches: list[dict]) -> str:
+    if not matches:
+        return "<p>Inga relevanta uppdrag hittades i din inbox de senaste 24 timmarna.</p>"
+
+    matches.sort(key=lambda x: x.get("poang", 0), reverse=True)
+
+    rows = ""
+    for m in matches:
+        poang = m.get("poang", 0)
+        color = "#2d7a2d" if poang >= 7 else "#b8860b" if poang >= 4 else "#a0522d"
+        krav  = "".join(f"<li>{k}</li>" for k in m.get("nyckelkrav", []))
+        rows += f"""
+        <div style="border:1px solid #ddd; border-radius:8px; padding:16px; margin-bottom:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong style="font-size:16px;">{m['subject']}</strong>
+            <span style="background:{color}; color:white; border-radius:20px; padding:4px 12px; font-weight:bold;">
+              {poang}/10
+            </span>
+          </div>
+          <div style="color:#666; font-size:13px; margin:4px 0 8px;">
+            Från: {m['sender']} &nbsp;|&nbsp; {m.get('uppdragstyp','')} &nbsp;|&nbsp; 
+            <em>CV: {m.get('cv_used','–')}</em>
+          </div>
+          <p style="margin:8px 0;">{m['motivering']}</p>
+          <ul style="margin:4px 0; padding-left:20px; color:#444;">{krav}</ul>
+        </div>"""
+
+    date_str = datetime.now().strftime("%d %b %Y, %H:%M")
+    return f"""<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8">
+  <title>CV-matchning {date_str}</title>
+</head>
+<body style="font-family:sans-serif; max-width:700px; margin:auto; padding:20px;">
+      <h2 style="color:#333;">🎯 CV-matchning – {date_str}</h2>
+      <p>Hittade <strong>{len(matches)}</strong> potentiella uppdrag:</p>
+      {rows}
+      <hr style="margin-top:32px;">
+      <p style="color:#999; font-size:12px;">Genererad automatiskt av cv-matcher · GitHub Actions</p>
+    </body></html>"""
+
+
+# ── Skicka mejl via SMTP (Office 365) ───────────────────────────────────────
+def send_email(html: str, num_matches: int) -> bool:
+    """Returnerar True om mejlet skickades, False om SMTP-creds saknas."""
+    smtp_host = os.environ.get("SMTP_HOST", "smtp.office365.com")
+    smtp_port = int(os.environ.get("SMTP_PORT", "587"))
+    smtp_user = os.environ.get("SMTP_USER", EMAIL_FROM)
+    smtp_pass = os.environ.get("SMTP_PASS", "")
+
+    if not smtp_pass or not EMAIL_TO:
+        print("⚠️  SMTP_PASS eller EMAIL_TO saknas — hoppar över mejlutskick.")
+        return False
+
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = f"🎯 CV-matchning: {num_matches} uppdrag hittade"
+    msg["From"]    = EMAIL_FROM
+    msg["To"]      = EMAIL_TO
+    msg.attach(MIMEText(html, "html", "utf-8"))
+
+    with smtplib.SMTP(smtp_host, smtp_port) as server:
+        server.starttls()
+        server.login(smtp_user, smtp_pass)
+        server.sendmail(EMAIL_FROM, EMAIL_TO, msg.as_string())
+
+    print(f"✅ Rapport skickad till {EMAIL_TO}")
+    return True
+
+
+def save_report_to_file(html: str, path: str = TEST_REPORT_PATH) -> str:
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(html)
+    print(f"💾 HTML-rapport sparad: {path}")
+    return path
+
+
+# ── Main ─────────────────────────────────────────────────────────────────────
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="CV-matcher som läser mejl från Office 365 och matchar mot CV via Claude."
+    )
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Testläge: hoppar över Graph API och kör mot hårdkodade exempelmejl. "
+             "Sparar alltid rapporten till test_report.html. SMTP körs bara om creds finns.",
+    )
+    parser.add_argument(
+        "--no-email",
+        action="store_true",
+        help="Säker körning: kör hela analysen mot riktiga mejl men SKIPPA SMTP-utskick. "
+             "Rapporten sparas alltid till test_report.html för manuell granskning. "
+             "Använd detta vid första riktiga körningen för att verifiera resultatet innan mail skickas.",
+    )
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+
+    if args.test:
+        print("🧪 Testläge — använder TEST_EMAILS istället för Graph API")
+        emails = TEST_EMAILS
+    else:
+        print("📬 Hämtar mejl från Office 365...")
+        token  = get_graph_token()
+        emails = fetch_emails(token)
+    print(f"   Hittade {len(emails)} mejl")
+
+    if len(emails) > MAX_EMAILS_PER_RUN:
+        print(f"   ⚠️  Begränsar till MAX_EMAILS_PER_RUN={MAX_EMAILS_PER_RUN} "
+              f"(hoppar över {len(emails) - MAX_EMAILS_PER_RUN} st).")
+        emails = emails[:MAX_EMAILS_PER_RUN]
+    print(f"   Analyserar {len(emails)} mejl...")
+
+    matches = []
+    for email in emails:
+        print(f"   Analyserar: {email.get('subject','?')[:60]}")
+        try:
+            result = match_with_claude(email)
+        except BudgetExceeded as e:
+            print(f"   🛑 Budgetskydd: {e}")
+            print(f"   Avbryter analys efter {len(matches)} matchningar för att skydda kostnaden.")
+            break
+        except Exception as e:
+            print(f"   ⚠️  Fel vid Claude-anrop: {type(e).__name__}: {e}")
+            continue
+        if result:
+            print(f"   → Uppdrag! Poäng: {result['poang']}/10  (CV: {result['cv_used']})")
+            matches.append(result)
+        else:
+            print(f"   → Inte relevant, hoppar över")
+
+    html = build_report(matches)
+
+    if args.test or args.no_email:
+        save_report_to_file(html)
+
+    if args.no_email:
+        print("📭 --no-email: hoppar över mejlutskick (rapport sparad lokalt för granskning).")
+    else:
+        send_email(html, len(matches))
+
+    print_run_summary()
+
+
+if __name__ == "__main__":
+    main()
