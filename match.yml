@@ -22,17 +22,14 @@ jobs:
           python-version: "3.12"
 
       - name: Installera beroenden
-        run: pip install requests msal
+        run: pip install requests
 
       - name: Kör CV-matchning
         env:
-          MS_CLIENT_ID:     ${{ secrets.MS_CLIENT_ID }}
-          MS_TENANT_ID:     ${{ secrets.MS_TENANT_ID }}
-          MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          EMAIL_TO:         ${{ secrets.EMAIL_TO }}
-          EMAIL_FROM:       ${{ secrets.EMAIL_FROM }}
-          MAILBOX_UPN:      ${{ secrets.MAILBOX_UPN }}
-          SMTP_USER:        ${{ secrets.SMTP_USER }}
-          SMTP_PASS:        ${{ secrets.SMTP_PASS }}
+          MS_CLIENT_ID:      ${{ secrets.MS_CLIENT_ID }}
+          MS_TENANT_ID:      ${{ secrets.MS_TENANT_ID }}
+          MS_CLIENT_SECRET:  ${{ secrets.MS_CLIENT_SECRET }}
+          MAILBOX_UPN:       ${{ secrets.MAILBOX_UPN }}
+          EMAIL_TO:          ${{ secrets.EMAIL_TO }}
         run: python match.py

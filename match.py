@@ -11,11 +11,8 @@ import argparse
 import os
 import json
 import re
-import smtplib
 import sys
 import requests
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 from datetime import datetime, timedelta, timezone
 
 from claude_client import (
@@ -24,6 +21,7 @@ from claude_client import (
     print_run_summary,
     BudgetExceeded,
 )
+from graph_client import get_graph_token, send_mail
 
 # Läs .env automatiskt om python-dotenv finns installerat.
 # I GitHub Actions injiceras secrets direkt som env vars, så där behövs det inte.
@@ -35,16 +33,12 @@ except ImportError:
 
 # ── Konfiguration (sätts via GitHub Secrets eller .env) ─────────────────────
 # Valfria på modulnivå så att --test fungerar utan Graph-secrets.
-# Validering sker i funktionerna som faktiskt använder dem.
-MS_CLIENT_ID      = os.environ.get("MS_CLIENT_ID")
-MS_TENANT_ID      = os.environ.get("MS_TENANT_ID")
-MS_CLIENT_SECRET  = os.environ.get("MS_CLIENT_SECRET")
-ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
-EMAIL_TO          = os.environ.get("EMAIL_TO", "")
-EMAIL_FROM        = os.environ.get("EMAIL_FROM", EMAIL_TO)
-# Mailbox som Graph API ska läsa. Defaultar till EMAIL_TO eftersom det
-# vanligen är samma adress. Måste vara en User Principal Name (UPN).
-MAILBOX_UPN       = os.environ.get("MAILBOX_UPN", EMAIL_TO)
+# Validering sker i funktionerna som faktiskt använder dem
+# (claude_client + graph_client).
+EMAIL_TO    = os.environ.get("EMAIL_TO",    "")
+# Mailbox som Graph API ska läsa OCH skickar mejl AS. Defaultar till EMAIL_TO
+# eftersom det vanligen är samma adress. Måste vara en UPN.
+MAILBOX_UPN = os.environ.get("MAILBOX_UPN", EMAIL_TO)
 
 TEST_REPORT_PATH  = os.path.join(os.path.dirname(__file__), "test_report.html")
 
@@ -177,29 +171,6 @@ def _validate_keyword_matching() -> bool:
         print(f"   {mark}  '{text[:50]:50s}' → {got}  (väntade: {expected})")
     print(f"\n{'   ✅ Alla passerade' if fails == 0 else f'   ❌ {fails} fel'}")
     return fails == 0
-
-
-# ── Microsoft Graph: hämta access token ─────────────────────────────────────
-def get_graph_token() -> str:
-    missing = [k for k, v in {
-        "MS_CLIENT_ID": MS_CLIENT_ID,
-        "MS_TENANT_ID": MS_TENANT_ID,
-        "MS_CLIENT_SECRET": MS_CLIENT_SECRET,
-    }.items() if not v]
-    if missing:
-        raise RuntimeError(
-            f"Microsoft Graph-secrets saknas: {', '.join(missing)}. "
-            "Sätt dem som env vars eller kör med --test."
-        )
-    url = f"https://login.microsoftonline.com/{MS_TENANT_ID}/oauth2/v2.0/token"
-    resp = requests.post(url, data={
-        "grant_type":    "client_credentials",
-        "client_id":     MS_CLIENT_ID,
-        "client_secret": MS_CLIENT_SECRET,
-        "scope":         "https://graph.microsoft.com/.default",
-    })
-    resp.raise_for_status()
-    return resp.json()["access_token"]
 
 
 # ── Microsoft Graph: hämta olästa mejl från senaste 24h ─────────────────────
@@ -348,30 +319,23 @@ def build_report(matches: list[dict]) -> str:
     </body></html>"""
 
 
-# ── Skicka mejl via SMTP (Office 365) ───────────────────────────────────────
+# ── Skicka mejl via Microsoft Graph sendMail ────────────────────────────────
 def send_email(html: str, num_matches: int) -> bool:
-    """Returnerar True om mejlet skickades, False om SMTP-creds saknas."""
-    smtp_host = os.environ.get("SMTP_HOST", "smtp.office365.com")
-    smtp_port = int(os.environ.get("SMTP_PORT", "587"))
-    smtp_user = os.environ.get("SMTP_USER", EMAIL_FROM)
-    smtp_pass = os.environ.get("SMTP_PASS", "")
-
-    if not smtp_pass or not EMAIL_TO:
-        print("⚠️  SMTP_PASS eller EMAIL_TO saknas — hoppar över mejlutskick.")
+    """Skickar mejlet via samma Azure-app som läser inboxen.
+    Returnerar False (utan att krascha) om obligatoriska värden saknas."""
+    if not EMAIL_TO or not MAILBOX_UPN:
+        print("⚠️  EMAIL_TO eller MAILBOX_UPN saknas — hoppar över mejlutskick.")
         return False
 
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"🎯 CV-matchning: {num_matches} uppdrag hittade"
-    msg["From"]    = EMAIL_FROM
-    msg["To"]      = EMAIL_TO
-    msg.attach(MIMEText(html, "html", "utf-8"))
-
-    with smtplib.SMTP(smtp_host, smtp_port) as server:
-        server.starttls()
-        server.login(smtp_user, smtp_pass)
-        server.sendmail(EMAIL_FROM, EMAIL_TO, msg.as_string())
-
-    print(f"✅ Rapport skickad till {EMAIL_TO}")
+    token = get_graph_token()
+    send_mail(
+        token=token,
+        from_upn=MAILBOX_UPN,
+        to=EMAIL_TO,
+        subject=f"🎯 CV-matchning: {num_matches} uppdrag hittade",
+        html_body=html,
+    )
+    print(f"✅ Rapport skickad till {EMAIL_TO} (via Graph sendMail)")
     return True
 
 

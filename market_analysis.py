@@ -13,14 +13,11 @@ import argparse
 import json
 import os
 import re
-import smtplib
 import sys
 import time
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 
 from claude_client import (
     call_claude,
@@ -28,6 +25,7 @@ from claude_client import (
     print_run_summary,
     BudgetExceeded,
 )
+from graph_client import get_graph_token, send_mail
 
 # Läs .env automatiskt om python-dotenv finns. I GitHub Actions injiceras
 # secrets direkt som env vars, så där behövs det inte.
@@ -39,9 +37,9 @@ except ImportError:
 
 # ── Konfiguration ────────────────────────────────────────────────────────────
 # Valfria på modulnivå så --test fungerar utan secrets.
-ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
-EMAIL_TO          = os.environ.get("EMAIL_TO", "")
-EMAIL_FROM        = os.environ.get("EMAIL_FROM", EMAIL_TO)
+EMAIL_TO    = os.environ.get("EMAIL_TO",    "")
+# Mailbox som skickar mejlet (Graph sendMail kräver explicit from-UPN).
+MAILBOX_UPN = os.environ.get("MAILBOX_UPN", EMAIL_TO)
 
 # Default-söktermerna matchar Johans roller. Kan överstyras via GitHub Secret.
 SEARCH_TERMS_RAW  = os.environ.get(
@@ -212,10 +210,8 @@ def collect_all_ads() -> list[dict]:
 # ── Claude-analys ────────────────────────────────────────────────────────────
 def analyze_with_claude(ads: list[dict]) -> dict:
     """Skickar alla annonser + båda CV-versionerna till Claude i ETT anrop.
-    Returnerar en jämförelse mellan PL- och RTE-positionering."""
-    if not ANTHROPIC_API_KEY:
-        raise RuntimeError("ANTHROPIC_API_KEY saknas — sätt den som env var.")
-
+    Returnerar en jämförelse mellan PL- och RTE-positionering.
+    (ANTHROPIC_API_KEY-validering sker i claude_client.call_claude.)"""
     ads_text = "\n\n---\n\n".join(
         f"Titel: {a['title']}\nArbetsgivare: {a['employer']}\nKälla: {a['source']}\n{a['description'][:MAX_AD_DESC_CHARS]}"
         for a in ads[:MAX_ADS_PER_ANALYSIS]
@@ -412,30 +408,24 @@ def build_report(analysis: dict, num_ads: int) -> str:
 </body></html>"""
 
 
-# ── Skicka mejl ─────────────────────────────────────────────────────────────
+# ── Skicka mejl via Microsoft Graph sendMail ────────────────────────────────
 def send_email(html: str, pl_mg: int, rte_mg: int) -> bool:
-    """Skickar mejlet. Returnerar False (utan att krascha) om SMTP-creds saknas."""
-    smtp_host = os.environ.get("SMTP_HOST", "smtp.office365.com")
-    smtp_port = int(os.environ.get("SMTP_PORT", "587"))
-    smtp_user = os.environ.get("SMTP_USER", EMAIL_FROM)
-    smtp_pass = os.environ.get("SMTP_PASS", "")
-
-    if not smtp_pass or not EMAIL_TO:
-        print("⚠️  SMTP_PASS eller EMAIL_TO saknas — hoppar över mejlutskick.")
+    """Skickar mejlet via samma Azure-app som match.py använder.
+    Returnerar False (utan att krascha) om obligatoriska värden saknas."""
+    if not EMAIL_TO or not MAILBOX_UPN:
+        print("⚠️  EMAIL_TO eller MAILBOX_UPN saknas — hoppar över mejlutskick.")
         return False
 
     week = datetime.now().isocalendar()[1]
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"📊 Marknadsanalys v.{week} – PL: {pl_mg}% / RTE: {rte_mg}%"
-    msg["From"]    = EMAIL_FROM
-    msg["To"]      = EMAIL_TO
-    msg.attach(MIMEText(html, "html", "utf-8"))
-
-    with smtplib.SMTP(smtp_host, smtp_port) as server:
-        server.starttls()
-        server.login(smtp_user, smtp_pass)
-        server.sendmail(EMAIL_FROM, EMAIL_TO, msg.as_string())
-    print(f"✅ Rapport skickad till {EMAIL_TO}")
+    token = get_graph_token()
+    send_mail(
+        token=token,
+        from_upn=MAILBOX_UPN,
+        to=EMAIL_TO,
+        subject=f"📊 Marknadsanalys v.{week} – PL: {pl_mg}% / RTE: {rte_mg}%",
+        html_body=html,
+    )
+    print(f"✅ Rapport skickad till {EMAIL_TO} (via Graph sendMail)")
     return True
 
 
@@ -456,6 +446,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Testläge: hoppar över Jobtech/LinkedIn och använder TEST_ADS. "
              "Sparar alltid rapporten till test_market_report.html.",
+    )
+    parser.add_argument(
+        "--no-email",
+        action="store_true",
+        help="Säker körning: gör analysen mot riktiga annonser men SKIPPA mejlutskick. "
+             "Rapporten sparas till test_market_report.html för manuell granskning.",
     )
     return parser.parse_args()
 
@@ -489,10 +485,13 @@ def main():
 
     html = build_report(analysis, len(ads))
 
-    if args.test:
+    if args.test or args.no_email:
         save_report_to_file(html)
 
-    send_email(html, pl_mg, rte_mg)
+    if args.no_email:
+        print("📭 --no-email: hoppar över mejlutskick (rapport sparad lokalt).")
+    else:
+        send_email(html, pl_mg, rte_mg)
     print_run_summary()
 
 
