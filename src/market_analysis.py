@@ -48,7 +48,13 @@ SEARCH_TERMS_RAW  = os.environ.get(
 )
 SEARCH_TERMS = [t.strip() for t in SEARCH_TERMS_RAW.split(",") if t.strip()]
 
-TEST_REPORT_PATH = os.path.join(os.path.dirname(__file__), "test_market_report.html")
+# Project root — funkar både när filen ligger i root och i src/.
+PROJECT_ROOT     = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) \
+                   if os.path.basename(os.path.dirname(os.path.abspath(__file__))) == "src" \
+                   else os.path.dirname(os.path.abspath(__file__))
+DATA_DIR         = os.path.join(PROJECT_ROOT, "data")
+REPORTS_DIR      = os.path.join(PROJECT_ROOT, "reports")
+TEST_REPORT_PATH = os.path.join(REPORTS_DIR, "test_market_report.html")
 
 # Modell — overridbar via env. Globala budget-cap finns i claude_client.py.
 CLAUDE_MODEL          = os.environ.get("CLAUDE_MODEL", "claude-sonnet-4-20250514")
@@ -59,10 +65,9 @@ MAX_ADS_PER_ANALYSIS  = int(os.environ.get("MAX_ADS_PER_ANALYSIS",  "40"))
 MAX_AD_DESC_CHARS     = int(os.environ.get("MAX_AD_DESC_CHARS",     "1500"))
 
 
-# ── Läs in båda CV-versionerna ──────────────────────────────────────────────
+# ── Läs in båda CV-versionerna från data/-katalogen ────────────────────────
 def _read(filename: str) -> str:
-    path = os.path.join(os.path.dirname(__file__), filename)
-    with open(path, "r", encoding="utf-8") as f:
+    with open(os.path.join(DATA_DIR, filename), "r", encoding="utf-8") as f:
         return f.read()
 
 CV_PL  = _read("cv_pl.md")   # Projektledare / Uppdragsledare
@@ -430,6 +435,7 @@ def send_email(html: str, pl_mg: int, rte_mg: int) -> bool:
 
 
 def save_report_to_file(html: str, path: str = TEST_REPORT_PATH) -> str:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write(html)
     print(f"💾 HTML-rapport sparad: {path}")

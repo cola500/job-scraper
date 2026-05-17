@@ -36,7 +36,7 @@ jobs:
           python-version: "3.12"
 
       - name: Installera beroenden
-        run: pip install requests beautifulsoup4
+        run: pip install -r requirements.txt
 
       - name: Kör marknadsanalys
         env:
@@ -47,4 +47,4 @@ jobs:
           MAILBOX_UPN:       ${{ secrets.MAILBOX_UPN }}
           EMAIL_TO:          ${{ secrets.EMAIL_TO }}
           SEARCH_TERMS:      ${{ secrets.SEARCH_TERMS }}
-        run: python market_analysis.py
+        run: python src/market_analysis.py

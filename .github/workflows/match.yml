@@ -22,7 +22,7 @@ jobs:
           python-version: "3.12"
 
       - name: Installera beroenden
-        run: pip install requests
+        run: pip install -r requirements.txt
 
       - name: Kör CV-matchning
         env:
@@ -32,4 +32,4 @@ jobs:
           MS_CLIENT_SECRET:  ${{ secrets.MS_CLIENT_SECRET }}
           MAILBOX_UPN:       ${{ secrets.MAILBOX_UPN }}
           EMAIL_TO:          ${{ secrets.EMAIL_TO }}
-        run: python match.py
+        run: python src/match.py

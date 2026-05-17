@@ -10,9 +10,8 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Genererade rapporter
-test_report.html
-test_market_report.html
+# Genererade rapporter (i nya reports/-katalogen)
+reports/
 
 # macOS
 .DS_Store

@@ -71,7 +71,7 @@ External sources                Office 365 mailbox             GitHub Actions
                                                        │     ┌─────────┴─────────┐
                                                        │     │                   │
                                                        │     ▼                   ▼
-                                                       │  match.py        market_analysis.py
+                                                       │ src/match.py    src/market_analysis.py
                                                        │     │             (manual only)
                                                        │     ▼                   │
                                                        │ Local prefilter         ▼
@@ -92,13 +92,15 @@ External sources                Office 365 mailbox             GitHub Actions
 
 | File | Purpose | Notes |
 |---|---|---|
-| `match.py` | Daily pipeline. Read → prefilter → Claude → report → send | Has `--test` and `--no-email` |
-| `market_analysis.py` | Weekly pipeline. Fetch ads → dual-CV Claude analysis → report → send | Same flags |
-| `claude_client.py` | Anthropic wrapper: prompt caching, token tracking, monthly cost projection, budget enforcement (`BudgetExceeded` raised *before* a call would exceed cap) | Shared by both |
-| `graph_client.py` | Microsoft Graph wrapper: `get_graph_token()` + `send_mail()` | Used for both read and send |
-| `cv_pl.md`, `cv_rte.md` | The two CV variants Claude scores against | Selected per email via regex keyword match |
+| `src/match.py` | Daily pipeline. Read → prefilter → Claude → report → send | Has `--test` and `--no-email` |
+| `src/market_analysis.py` | Weekly pipeline. Fetch ads → dual-CV Claude analysis → report → send | Same flags |
+| `src/claude_client.py` | Anthropic wrapper: prompt caching, token tracking, monthly cost projection, budget enforcement (`BudgetExceeded` raised *before* a call would exceed cap) | Shared by both |
+| `src/graph_client.py` | Microsoft Graph wrapper: `get_graph_token()` + `send_mail()` | Used for both read and send |
+| `data/cv_pl.md`, `data/cv_rte.md` | The two CV variants Claude scores against | Selected per email via regex keyword match |
+| `reports/` | Local HTML reports from `--no-email`/`--test` runs | Gitignored |
 | `.github/workflows/match.yml` | Cron weekdays 07:00 + manual dispatch | |
 | `.github/workflows/market_analysis.yml` | Manual dispatch only (schedule commented out) | |
+| `requirements.txt` | Python deps for local + CI | |
 
 ## Cost & safety
 
@@ -118,7 +120,7 @@ The keyword list covers Swedish (`uppdrag`, `tjänst`, `söker`) and English (`j
 
 ### 2. No-op path
 
-If no matches survive the analysis, `match.py` skips the report build and send entirely:
+If no matches survive the analysis, `src/match.py` skips the report build and send entirely:
 
 ```
 📭 No relevant job emails found — skipping Claude analysis and report send
@@ -129,7 +131,7 @@ If no matches survive the analysis, `match.py` skips the report build and send e
 
 ### 3. Hard budget caps
 
-`claude_client.py` raises `BudgetExceeded` **before** any Claude call if it would exceed limits. Defaults are conservative:
+`src/claude_client.py` raises `BudgetExceeded` **before** any Claude call if it would exceed limits. Defaults are conservative:
 
 | Cap (env var) | Default | What it protects against |
 |---|---|---|
@@ -211,7 +213,7 @@ Both work. I use manual for high-noise sources and auto-forward for high-signal 
 git clone https://github.com/<owner>/job-scraper.git
 cd job-scraper
 python3 -m venv .venv
-.venv/bin/pip install requests beautifulsoup4 python-dotenv
+.venv/bin/pip install -r requirements.txt
 
 cp .env.example .env
 # Fill in real values — at minimum ANTHROPIC_API_KEY and the MS_* trio
@@ -221,23 +223,24 @@ cp .env.example .env
 
 ```bash
 # Synthetic test fixtures, no Graph, no SMTP
-.venv/bin/python match.py --test
+.venv/bin/python src/match.py --test
 
-# Real Graph read against your mailbox, but report stays local
-.venv/bin/python match.py --no-email
+# Real Graph read against your mailbox, but report stays local in reports/
+.venv/bin/python src/match.py --no-email
 
 # market_analysis has the same flags
-.venv/bin/python market_analysis.py --test
-.venv/bin/python market_analysis.py --no-email
+.venv/bin/python src/market_analysis.py --test
+.venv/bin/python src/market_analysis.py --no-email
 ```
 
-`--no-email` saves the HTML report to `test_report.html` / `test_market_report.html` (both gitignored) so you can review it in a browser.
+`--no-email` saves the HTML report to `reports/test_report.html` /
+`reports/test_market_report.html` (the whole `reports/` directory is gitignored).
 
 ### Run the smoke tests
 
 ```bash
-.venv/bin/python -c "import match; match._validate_prefilter()"
-.venv/bin/python -c "import match; match._validate_keyword_matching()"
+PYTHONPATH=src .venv/bin/python -c "import match; match._validate_prefilter()"
+PYTHONPATH=src .venv/bin/python -c "import match; match._validate_keyword_matching()"
 ```
 
 Both print pass/fail per case.
