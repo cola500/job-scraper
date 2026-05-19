@@ -1,302 +1,211 @@
 # job-scraper
 
-> Filter consulting opportunity emails against my CV with Claude, then send a ranked daily report.
-> Runs unattended on GitHub Actions for around $0.50/month.
+> Automatiserad triagering av konsultmail mot eget CV — körs obevakat på GitHub Actions för ~0.50 USD/månad.
+
+```
+📬 Hämtar mejl från Office 365...
+   Hittade 11 mejl
+   Analyserar: We are looking for a Scrum Master - Swedish Speaking - Stockholm
+   🔗 candidates: jobs.cinode.com
+   → Uppdrag! Poäng: 9/10  (CV: RTE/Delivery Manager)
+   Analyserar: Sista chansen på kampanjen!
+   ⏭  Hoppar (prefilter: automatisk avsändare utan job-keyword) — ingen API-kostnad
+   Analyserar: Fw: IT-Projektledare på Nexer Group
+   → Uppdrag! Poäng: 8/10  (CV: Projektledare)
+   ...
+🔗 Found candidate job links: jobs.cinode.com, arbetsformedlingen.se, app.verama.com
+
+📊 API usage (denna körning):
+   - Anrop: 4
+   - Dagens kostnad: $0.0223 USD
+   - Projicerad månadskost: $0.67 USD
+✅ Rapport skickad
+```
+
+Jag är konsult inom projektledning och SAFe/RTE — alltså två olika CV-positioneringar. Inboxen är full: assignment-mail från konsultbolag, LinkedIn-alerts, rekryterar-forwards. Det mesta är brus, men de 1–2 mailen om dagen som faktiskt är värda att svara på drunknar i resten. Att läsa 20 mail varje morgon för att hitta dem åt en stor del av dagen.
+
+Det här repot löser det med två pipelines som körs på GitHub Actions. Den ena (`match`) går igenom olästa mail varje vardagsmorgon och mailar ut en ranklad rapport. Den andra (`market_analysis`) jämför mina två CV-varianter mot bredare marknadsdata varje vecka.
+
+## Vad detta repo visar
+
+- **Local prefilter first, Claude second** — Nyhetsbrev och uppenbar automatik filtreras lokalt med regex innan något skickas till LLM. Lugna dagar kostar $0.
+- **Two CV variants, valda per mail** — Samma inbox kan trigga olika CV. Ett SAFe-uppdrag bedöms mot RTE-CV:t, en klassisk projektledar-roll mot PL-CV:t. Valet sker automatiskt på keywords i mailet, inte manuellt.
+- **Hard budget caps före varje anrop** — `claude_client.py` höjer `BudgetExceeded` *innan* ett anrop som skulle spränga taket. En bugg som ringer i loop drar inte 50 USD i Claude-credit över natten — den stoppas vid 25 cent.
+- **Hederlig avgränsning** — Byggt för en mailbox, en person, två CV. Inte ett företagsverktyg. Inte multi-tenant. Inte testat mot någon annans inbox. Forka gärna, men räkna med att hyfsa söktermer och CV-keywords för dig själv.
+
+Avsedd för konsulter med en M365-inbox och en Anthropic-budget på under några dollar per månad — *inte* för rekryterare, för automatiserad ansökningsbomb, eller som ersättning för att läsa mailen själv när det väl finns en träff.
 
 ---
 
-## What this is
-
-Two small pipelines that handle different parts of my consulting job hunt:
-
-- **`match`** — reads unread mails from my Office 365 inbox each weekday, asks Claude whether each one is a real opportunity, ranks the keepers against the right CV version, and emails me a short HTML report.
-- **`market_analysis`** — currently **experimental**. Pulls ~30 ads from Jobtech and LinkedIn each week and compares both my CV variants against market demand. Disabled from cron until output is validated.
-
-Built for me (Johan, consulting PM/RTE based in Gothenburg). Anyone is welcome to fork it, but the CV files and search terms are obviously personal.
-
-## Why it exists
-
-I get a lot of inbound: assignment offers from agencies, LinkedIn alerts, recruiter forwards. Most of it is noise. The ones I actually want to act on are scattered across two CV positionings — project leadership vs SAFe/RTE — and reading 20 mails every morning to find the 1–2 worth replying to was eating my mornings.
-
-Two design choices fell out of that:
-
-- **Local prefilter first, Claude second.** Newsletters and notifications never reach the LLM, so quiet days cost $0.
-- **Two CV variants, picked per email.** The same mail might match RTE strongly and PM weakly. The script picks the right one before scoring.
-
-## The two pipelines
-
-### `match` — daily inbox triage  *[validated for daily personal use]*
-
-| | |
-|---|---|
-| Trigger | Cron, weekdays 07:00 Swedish time (`0 6 * * 1-5` UTC) + manual dispatch |
-| Reads | Unread mails from `MAILBOX_UPN` via Microsoft Graph (last 24h, max 20) |
-| Local prefilter | Skips newsletters/automation without job keywords — 0 API cost for those |
-| Claude analysis | One call per non-filtered mail; classifies + scores + picks CV |
-| Sends | HTML report via Graph `sendMail`, **only if there are matches** |
-| Typical cost | $0 on quiet days, ~$0.013 per real opportunity, ~$0.50–1.00/month total |
-| Status | Stable enough for daily automated runs against my own mailbox. Not "enterprise-ready", but it works reliably. |
-
-### `market_analysis` — weekly market intel  *[experimental, manual only]*
-
-| | |
-|---|---|
-| Trigger | **None scheduled.** Manual via `gh workflow run` or the Actions tab |
-| Pulls | ~30 ads from Jobtech (Arbetsförmedlingen) + LinkedIn public guest API |
-| Claude analysis | One call, compares both CV variants against the ad pool |
-| Sends | HTML market report via Graph `sendMail` |
-| Typical cost | ~$0.05 per manual run |
-| Status | Output quality not validated. Search terms, ad scraping, and analysis prompt all need iteration before this earns its automated slot. |
-
-The split exists because the questions are different:
-
-- `match` answers *"should I reply to these specific mails today?"*
-- `market_analysis` answers *"is my CV positioned for what the market wants this quarter?"*
-
-## Architecture
+## Hur det funkar
 
 ```
-External sources                Office 365 mailbox             GitHub Actions
-────────────────                ──────────────────             ──────────────
-                                                                       │
-  LinkedIn alerts ──┐                                                  │
-  Indeed ───────────┤                                                  │
-  Cinode ───────────┼─► Gmail ─manual/auto fwd──► johan@johanli…──────┤
-  Jobbsafari etc ───┤                                  ▲               │
-                    │                                  │               │
-  Recruiters direct ┘                                  │ (Graph API)   │
-                                                       │               ▼
-                                                       │         cron / dispatch
-                                                       │               │
-                                                       │     ┌─────────┴─────────┐
-                                                       │     │                   │
-                                                       │     ▼                   ▼
-                                                       │ src/match.py    src/market_analysis.py
-                                                       │     │             (manual only)
-                                                       │     ▼                   │
-                                                       │ Local prefilter         ▼
-                                                       │  (regex/heur)     Jobtech + LinkedIn
-                                                       │     │             public APIs
-                                                       │     ▼                   │
-                                                       │ Claude (only            ▼
-                                                       │  for non-noise)    Claude (1 call,
-                                                       │     │              both CVs)
-                                                       │     ▼                   │
-                                                       └── HTML report via Graph sendMail
-                                                              │                  │
-                                                              ▼                  ▼
-                                                       johan@johanlindengard.com
+Rekryterare / LinkedIn / Jobtech
+            │
+            ▼
+   Office 365-inbox
+            │
+            ▼
+  Lokal prefilter ──── brus? ──► skip (gratis)
+            │
+          signal
+            │
+            ▼
+  Välj CV-variant ──► cv_pl.md (Projektledare)
+            │         cv_rte.md (Release Train Engineer)
+            ▼
+  Claude API ──► poäng 1–10 + motivering
+            │
+            ▼
+  HTML-rapport ──► din inbox
 ```
 
-### Components
-
-| File | Purpose | Notes |
+| Pipeline | Schema | Vad den gör |
 |---|---|---|
-| `src/match.py` | Daily pipeline. Read → prefilter → Claude → report → send | Has `--test` and `--no-email` |
-| `src/market_analysis.py` | Weekly pipeline. Fetch ads → dual-CV Claude analysis → report → send | Same flags |
-| `src/claude_client.py` | Anthropic wrapper: prompt caching, token tracking, monthly cost projection, budget enforcement (`BudgetExceeded` raised *before* a call would exceed cap) | Shared by both |
-| `src/graph_client.py` | Microsoft Graph wrapper: `get_graph_token()` + `send_mail()` | Used for both read and send |
-| `data/cv_pl.md`, `data/cv_rte.md` | The two CV variants Claude scores against | Selected per email via regex keyword match |
-| `reports/` | Local HTML reports from `--no-email`/`--test` runs | Gitignored |
-| `.github/workflows/match.yml` | Cron weekdays 07:00 + manual dispatch | |
-| `.github/workflows/market_analysis.yml` | Manual dispatch only (schedule commented out) | |
-| `requirements.txt` | Python deps for local + CI | |
+| `match` | Vardagar 07:00 svensk tid (cron `0 6 * * 1-5` UTC) | Läser olästa mail från O365 → rankar mot rätt CV → mailar rapport |
+| `market_analysis` | Manuell trigger (cron disabled) | Skrapar ~50 annonser från Jobtech + LinkedIn → gap-analys mot båda CV |
 
-## Cost & safety
+> ⚠️ Cron är hårdkodat i UTC. Under sommartid (CEST) fyrar `match` på 08:00 svensk tid, inte 07:00 — GitHub Actions justerar inte för DST.
 
-This was the part I was paranoid about — I didn't want a quiet bug to drain my Anthropic credit. Three layers protect against that.
+## Kostnad och säkerhet
 
-### 1. Local prefilter — cheap things stay cheap
+Tre lager skyddar mot oväntade kostnader:
 
-Before Claude is called, every mail is scored locally with `is_likely_noise()`:
+**1. Lokal prefilter först** — nyhetsbrev, automatiska notifieringar och uppenbara icke-jobbmail når aldrig Claude. Lugna dagar kostar 0 USD.
 
-- **Skip if** subject contains a newsletter marker (`📰`, `nyhetsbrev`, `weekly report`, ...)
-- **Skip if** sender is automated (`noreply@`, `notification@`, ...) **AND** subject has no job keyword
-- **Otherwise pass** — Claude takes it from here
+**2. No-op-path** — om inget passerar prefilter eller blir uppdrag, byggs ingen rapport och inget mail skickas.
 
-The keyword list covers Swedish (`uppdrag`, `tjänst`, `söker`) and English (`job`, `role`, `opportunity`, `manager`, `engineer`, ...). LinkedIn-style alerts from `noreply@linkedin.com` pass because "manager"/"engineer"/"role" rescue them.
+**3. Hårda budget-tak** — `claude_client.py` höjer `BudgetExceeded` *innan* ett anrop som skulle överskrida limiterna:
 
-**Quiet days = 0 Claude calls = $0.**
-
-### 2. No-op path
-
-If no matches survive the analysis, `src/match.py` skips the report build and send entirely:
-
-```
-📭 No relevant job emails found — skipping Claude analysis and report send
-   (1 mejl hämtade, 1 prefiltrerade, 0 uppdrag identifierade)
-
-📊 API usage: inga anrop denna körning.
-```
-
-### 3. Hard budget caps
-
-`src/claude_client.py` raises `BudgetExceeded` **before** any Claude call if it would exceed limits. Defaults are conservative:
-
-| Cap (env var) | Default | What it protects against |
+| Cap | Default | Skyddar mot |
 |---|---|---|
-| `MAX_API_CALLS_PER_RUN` | 50 | A bug that calls in a loop |
-| `MAX_EMAILS_PER_RUN` | 20 | A spam day with 200 unread |
+| `MAX_API_CALLS_PER_RUN` | 50 | Bugg som anropar i loop |
+| `MAX_EMAILS_PER_RUN` | 20 | Spam-dag med 200 olästa |
 | `MAX_ESTIMATED_COST_USD_PER_RUN` | $0.25 | Single-run cost ceiling |
-| `MAX_MAIL_BODY_CHARS` | 1500 | A 50KB forwarded thread |
-| `MAX_ADS_PER_ANALYSIS` | 40 | `market_analysis` blowup |
 
-Theoretical worst-case monthly cost = `$0.25 × 22 weekdays = $5.50`. That's the ceiling, not the expected.
+**Typisk månadskostnad:** $0.50–1.00 för `match`. ~$0.05 per manuell `market_analysis`-körning.
 
-### Cost in practice
-
-| Scenario | Claude calls | Cost |
-|---|---|---|
-| Only newsletters in inbox (prefilter wins) | 0 | $0.00 |
-| 1 real opportunity + some noise | 1 | ~$0.013 |
-| 5 unfiltered mails, 2 are jobs | 5 | ~$0.025 |
-| Hit the budget cap | up to N | ≤$0.25 |
-| **Typical month (match only)** | — | **~$0.50–1.00** |
-| `market_analysis` manual run | 1 | ~$0.05 |
-
-Prompt caching cuts marginal cost: the first non-filtered mail of the day pays the CV cache write (×1.25 input rate), subsequent mails get 90% off the CV part.
+---
 
 ## Setup
 
-If you fork this, you'll need:
+### 1. Azure AD app-registrering (~5 min)
 
-### Prerequisites
+1. Gå till [portal.azure.com](https://portal.azure.com) → **Microsoft Entra ID** → **App registrations** → **New registration**
+2. Single-tenant, ingen redirect URI
+3. **API permissions** → Microsoft Graph → **Application permissions**: lägg till `Mail.Read` och `Mail.Send`
+4. **Grant admin consent**
+5. **Certificates & secrets** → New client secret → kopiera Value direkt (visas bara en gång)
 
-- A Microsoft 365 mailbox with Exchange Online (Business Basic or higher)
-- Tenant admin rights (for granting application permissions)
-- An Anthropic API key
-- A GitHub repo (private recommended — workflows reference personal CVs)
+Du får tre värden: `MS_CLIENT_ID`, `MS_TENANT_ID`, `MS_CLIENT_SECRET`.
 
-### Azure AD app — quick checklist
+### 2. GitHub Secrets
 
-1. portal.azure.com → **Microsoft Entra ID** → **App registrations** → **New registration**
-2. Single-tenant, no redirect URI
-3. **API permissions** → Microsoft Graph → **Application permissions**:
-   - `Mail.Read` (read inbox)
-   - `Mail.Send` (send reports)
-4. **Grant admin consent** for both
-5. **Certificates & secrets** → New client secret → copy the **Value** immediately (only shown once)
+Gå till **Settings → Secrets and variables → Actions** och lägg till:
 
-You'll end up with three values: `MS_CLIENT_ID`, `MS_TENANT_ID`, `MS_CLIENT_SECRET`.
-
-### GitHub Secrets
-
-Six secrets total. Set via **Settings → Secrets and variables → Actions**, or in bulk from a local `.env`:
-
-```bash
-gh secret set -f .env -R <owner>/<repo>
-```
-
-| Secret | Purpose |
+| Secret | Värde |
 |---|---|
-| `ANTHROPIC_API_KEY` | Claude API key (`sk-ant-...`) |
-| `MS_CLIENT_ID` | Azure app — Application (client) ID |
-| `MS_TENANT_ID` | Azure tenant — Directory (tenant) ID |
-| `MS_CLIENT_SECRET` | Azure app — client secret Value |
-| `MAILBOX_UPN` | Mailbox to read **and** send as (your work email) |
-| `EMAIL_TO` | Where reports land (usually same as `MAILBOX_UPN`) |
+| `ANTHROPIC_API_KEY` | Från [console.anthropic.com](https://console.anthropic.com) |
+| `MS_CLIENT_ID` | Azure-appens Application (client) ID |
+| `MS_TENANT_ID` | Azure Directory (tenant) ID |
+| `MS_CLIENT_SECRET` | Azure-appens client secret Value |
+| `MAILBOX_UPN` | Din O365-adress (läses + skickar AS) |
+| `EMAIL_TO` | Vart rapporten landar (oftast samma som MAILBOX_UPN) |
+| `SEARCH_TERMS` | Komma-separerat, t.ex. `projektledare,release train engineer,RTE` |
 
-Optional (defaults in the code are fine for most cases): `SEARCH_TERMS`, `CLAUDE_MODEL`, the `MAX_*` budget caps. See `.env.example`.
-
-### Gmail forwarding for job alerts
-
-LinkedIn, Indeed, Cinode etc. send alerts to whatever address you signed up with. If that's a Gmail or other non-M365 address, two ways to route them into the pipeline:
-
-- **Manual forward** — forward interesting alerts to your M365 mailbox by hand. The prefilter handles `Fwd:`/`VB:` subjects without special treatment; your forwarding address is a person, so it passes the sender check.
-- **Auto-forward** — set up Gmail filters that forward LinkedIn/Indeed alerts automatically. The original `noreply@linkedin.com` FROM is preserved, but the prefilter passes them via job keywords in the subject.
-
-Both work. I use manual for high-noise sources and auto-forward for high-signal ones.
-
-## Local development
-
+Eller bulk-sätt från lokal `.env`:
 ```bash
-git clone https://github.com/<owner>/job-scraper.git
-cd job-scraper
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-
-cp .env.example .env
-# Fill in real values — at minimum ANTHROPIC_API_KEY and the MS_* trio
+gh secret set -f .env -R cola500/job-scraper
 ```
 
-### Safe runs (no email sent)
+### 3. Uppdatera dina CV-filer
+
+Redigera `data/cv_pl.md` och `data/cv_rte.md` med ditt eget innehåll. Ju mer detalj, desto bättre matchning.
+
+---
+
+## Lokal utveckling
 
 ```bash
-# Synthetic test fixtures, no Graph, no SMTP
+git clone https://github.com/cola500/job-scraper.git
+cd job-scraper
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp .env.example .env   # fyll i värden
+```
+
+### Säkra testkörningar
+
+```bash
+# Syntetiska fixtures — ingen Graph, inget mail skickas
 .venv/bin/python src/match.py --test
 
-# Real Graph read against your mailbox, but report stays local in reports/
+# Riktig inbox-läsning, men rapporten sparas lokalt istället för att mailas
 .venv/bin/python src/match.py --no-email
 
-# market_analysis has the same flags
+# Samma flaggor fungerar för market_analysis
 .venv/bin/python src/market_analysis.py --test
-.venv/bin/python src/market_analysis.py --no-email
 ```
 
-`--no-email` saves the HTML report to `reports/test_report.html` /
-`reports/test_market_report.html` (the whole `reports/` directory is gitignored).
+Lokala rapporter sparas i `reports/` (gitignored).
 
-### Run the smoke tests
+### Smoke-tests
 
 ```bash
 PYTHONPATH=src .venv/bin/python -c "import match; match._validate_prefilter()"
 PYTHONPATH=src .venv/bin/python -c "import match; match._validate_keyword_matching()"
+PYTHONPATH=src .venv/bin/python -m enrich   # candidate-domain-extraktion
 ```
-
-Both print pass/fail per case.
-
-## Operations
-
-### Scheduled runs
-
-- **`match`** — weekdays 07:00 Swedish time (`cron: "0 6 * * 1-5"` UTC)
-- **`market_analysis`** — **disabled**, manual only
-
-### Manual trigger
-
-```bash
-gh workflow run "CV-matchning" -R <owner>/<repo>
-gh workflow run "Marknadsanalys (experimentell)" -R <owner>/<repo>
-```
-
-### Read logs
-
-```bash
-gh run list -R <owner>/<repo> -L 5
-gh run view <run-id> -R <owner>/<repo> --log
-```
-
-Secrets are auto-masked as `***` by GitHub Actions. Every run ends with a cost summary:
-
-```
-📊 API usage (denna körning):
-   - Anrop:                  1
-   - Input tokens (ocachat): 463
-   - Cache writes:           2,338
-   - Cache reads:            0
-   - Output tokens:          218
-   - Dagens kostnad:         $0.0134 USD
-   - Projicerad månadskost:  $0.4020 USD  (× 30 dagar)
-```
-
-## Roadmap
-
-In rough order of likely usefulness:
-
-1. **Validate `market_analysis` output quality** before re-enabling cron
-2. Add prompt caching to `market_analysis` (CVs are static there too)
-3. Track historical match scores in a small SQLite log to spot drift in recruiter behavior
-4. Optional Haiku fallback for prefilter-borderline mails to cut $/run further
-5. Slack/Discord webhook instead of email for true real-time pings
-
-## Known limitations
-
-- **One mailbox only.** `MAILBOX_UPN` is a single UPN. Multi-account intake is handled via Gmail forwarding.
-- **Newsletter prefilter is regex.** A genuinely vague-subject opportunity from `noreply@…` could be skipped. The list will need tuning if I notice real opportunities being lost.
-- **Claude scoring isn't validated against outcomes.** I haven't gone back and labeled "did the 9/10 mails actually become engagements." Obvious next step but requires real data.
-- **`market_analysis` output quality is unproven** — hence the manual-only status.
-- **No retry logic.** If Graph or Claude is down, the daily run just fails; next day catches the same mails (still unread).
 
 ---
 
-*Built by Johan Lindengard with [Claude Code](https://claude.com/claude-code). This README is intentionally written for "future me" — if you're not me, the patterns might still be useful.*
+## Drift
+
+### Trigga manuellt
+
+```bash
+gh workflow run match.yml -R cola500/job-scraper
+gh workflow run "Marknadsanalys (experimentell)" -R cola500/job-scraper
+```
+
+### Läs loggar
+
+```bash
+gh run list -R cola500/job-scraper -L 5
+gh run view <run-id> --log
+```
+
+Varje körning avslutas med en kostnadssumma:
+```
+📊 API usage (denna körning):
+   - Anrop: 4
+   - Input tokens (ocachat): 4,544
+   - Cache writes: 4,728 (1.25× input-pris)
+   - Cache reads: 11,950 (0.10× input-pris)
+   - Dagens kostnad: $0.0223 USD
+   - Projicerad månadskost: $0.67 USD
+```
+
+---
+
+## Roadmap
+
+- [ ] **Slice 1 av description-enrichment** — när en kandidatdomän är publik och whitelistad, hämta hela annonsen och matcha Claude mot den utökade texten. (Slice 0 — observation-only — är live; loggar `🔗 Found candidate job links: ...` per körning.)
+- [ ] **Validera `market_analysis`-output** och återaktivera schedule
+- [ ] **Historisk score-logg** (SQLite) för att se hur rekryterar-beteendet driver över tid
+- [ ] **Slack/webhook-ping** för 8+-poäng-uppdrag istället för mail
+- [ ] **Haiku-fallback** för borderline-mail för att kapa $/run ytterligare
+- [ ] **DST-medveten cron** så `match` faktiskt går 07:00 lokal tid året runt
+
+---
+
+## Known limitations
+
+- **En mailbox.** Multi-account hanteras via Gmail auto-forward.
+- **Prefilter är regex.** En vag-ämnes-uppdragsförfrågan från `noreply@…` kan skippas. Listan behöver tunas över tid.
+- **Ingen retry-logik.** Om Graph eller Claude är nere failar körningen tyst — nästa dag fångar samma olästa mail.
+- **`market_analysis` är ovaliderad.** Output-kvaliteten är inte bevisad, därav manual-only.
+- **DST-bugg i schemat.** Cron är hårdkodat UTC → match körs 08:00 svensk tid under sommartid, inte 07:00.
+
+---
+
+*Byggt av [Johan Lindengard](https://www.linkedin.com/in/johan-lindengard) med [Claude Code](https://claude.ai/code).*
