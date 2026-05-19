@@ -21,6 +21,7 @@ from claude_client import (
     print_run_summary,
     BudgetExceeded,
 )
+from enrich import extract_candidate_domains
 from graph_client import get_graph_token, send_mail
 
 # Läs .env automatiskt om python-dotenv finns installerat.
@@ -510,9 +511,25 @@ def main():
 
     matches = []
     skipped_noise = 0
+    # Slice 0: observation av kandidat-länkdomäner i HTML-bodies.
+    # Inga HTTP-anrop görs; bara hostnames samlas så vi kan se över tid
+    # vilka externa annonskällor som dyker upp i jobbmejl.
+    all_candidate_domains: list[str] = []
+    emails_with_candidates = 0
     for email in emails:
         subject = email.get("subject", "?")
         print(f"   Analyserar: {subject[:60]}")
+
+        # Plocka kandidatdomäner från råa HTML-body innan den strippas.
+        # Körs för ALLA mejl (även prefiltrerade) — observation, ingen påverkan.
+        raw_body = email.get("body", {}).get("content", "") or ""
+        candidate_domains = extract_candidate_domains(raw_body)
+        if candidate_domains:
+            emails_with_candidates += 1
+            print(f"   🔗 candidates: {', '.join(candidate_domains)}")
+            for d in candidate_domains:
+                if d not in all_candidate_domains:
+                    all_candidate_domains.append(d)
 
         # Billig lokal prefilter — undvik onödiga Claude-anrop
         skip, reason = is_likely_noise(email)
@@ -535,6 +552,15 @@ def main():
             matches.append(result)
         else:
             print(f"   → Inte relevant, hoppar över")
+
+    # Slice 0 enrichment-observation: bara loggning, inget hämtas.
+    if all_candidate_domains:
+        print(
+            f"\n🔗 Found candidate job links: {', '.join(all_candidate_domains)}  "
+            f"({emails_with_candidates}/{len(emails)} mejl hade kandidatlänkar)"
+        )
+    else:
+        print(f"\n🔗 No candidate job links found in {len(emails)} mejl.")
 
     # No-op-väg: inga matchningar = ingen rapport och inget mejl.
     if not matches:
