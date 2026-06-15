@@ -133,6 +133,46 @@ TEST_EMAILS = [
         },
     },
     {
+        "subject": "Remote-uppdrag: Delivery Manager till SaaS-bolag (100% distans)",
+        "from": {"emailAddress": {"address": "talent@saasbolaget.se"}},
+        "receivedDateTime": "2026-05-17T10:30:00Z",
+        "bodyPreview": "Delivery Manager, helt remote inom Sverige...",
+        "body": {
+            "contentType": "text",
+            "content": (
+                "Hej!\n\n"
+                "Vi söker en Delivery Manager till vårt växande SaaS-bolag. Uppdraget är "
+                "helt på distans inom Sverige — ingen fast placeringsort, du jobbar varifrån "
+                "du vill. Du ansvarar för leveransflöde, OKR-uppföljning och agil coaching.\n\n"
+                "Krav:\n"
+                "- Erfarenhet av leveransledning i agila organisationer\n"
+                "- Van vid distansarbete och digitala verktyg\n\n"
+                "Start: omgående. Omfattning: 100%. Plats: Remote (hela Sverige).\n\n"
+                "Mvh,\nTalent-teamet"
+            ),
+        },
+    },
+    {
+        "subject": "Projektledare on-site till bank i Stockholm",
+        "from": {"emailAddress": {"address": "rekrytering@storbanken.se"}},
+        "receivedDateTime": "2026-05-17T10:45:00Z",
+        "bodyPreview": "Projektledare på plats i Stockholm, ingen distans...",
+        "body": {
+            "contentType": "text",
+            "content": (
+                "Hej,\n\n"
+                "Vi söker en projektledare till ett regulatoriskt program hos en storbank. "
+                "Uppdraget kräver närvaro på plats på kontoret i centrala Stockholm samtliga "
+                "arbetsdagar — distansarbete är inte möjligt på grund av säkerhetskrav.\n\n"
+                "Krav:\n"
+                "- Minst 8 års erfarenhet som projektledare\n"
+                "- Erfarenhet av bank/finans och regelefterlevnad\n\n"
+                "Start: 1 september 2026. Omfattning: 100%. Plats: Stockholm (on-site).\n\n"
+                "Mvh,\nHR Storbanken"
+            ),
+        },
+    },
+    {
         "subject": "Nyhetsbrev: De 5 hetaste trenderna inom AI 2026",
         "from": {"emailAddress": {"address": "newsletter@techblog.se"}},
         "receivedDateTime": "2026-05-17T06:00:00Z",
