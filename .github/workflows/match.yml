@@ -12,19 +12,37 @@ jobs:
   match:
     runs-on: ubuntu-latest
 
+    # Kill switch via repository variable (Settings → Secrets and variables →
+    # Actions → Variables). Schemalagd körning kräver JOB_SCRAPER_ENABLED == 'true'.
+    # Manuell körning (workflow_dispatch) bypassar flaggan så att du alltid kan
+    # test-köra via UI även när scrapern är avstängd. Variabeln är inte hemlig
+    # → Variable, inte Secret.
+    env:
+      RUN_ENABLED: ${{ vars.JOB_SCRAPER_ENABLED == 'true' || github.event_name == 'workflow_dispatch' }}
+
     steps:
+      - name: Kill switch – körning avstängd
+        if: env.RUN_ENABLED != 'true'
+        run: |
+          echo "Job scraper disabled by JOB_SCRAPER_ENABLED"
+          echo "::notice::Job scraper disabled by JOB_SCRAPER_ENABLED (current value: '${{ vars.JOB_SCRAPER_ENABLED }}'). Sätt repo-variabeln JOB_SCRAPER_ENABLED=true för att aktivera schemalagd körning."
+
       - name: Checka ut kod
+        if: env.RUN_ENABLED == 'true'
         uses: actions/checkout@v4
 
       - name: Sätt upp Python
+        if: env.RUN_ENABLED == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Installera beroenden
+        if: env.RUN_ENABLED == 'true'
         run: pip install -r requirements.txt
 
       - name: Kör CV-matchning
+        if: env.RUN_ENABLED == 'true'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           MS_CLIENT_ID:      ${{ secrets.MS_CLIENT_ID }}
