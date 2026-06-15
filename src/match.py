@@ -112,6 +112,27 @@ TEST_EMAILS = [
         },
     },
     {
+        "subject": "Uppdrag: Agil coach / Scrum Master till produktteam",
+        "from": {"emailAddress": {"address": "rekrytering@itkonsult.se"}},
+        "receivedDateTime": "2026-05-17T10:05:00Z",
+        "bodyPreview": "Scrum Master/agil coach till två produktteam...",
+        "body": {
+            "contentType": "text",
+            "content": (
+                "Hej,\n\n"
+                "Vi söker en agil coach/Scrum Master till två produktteam hos vår kund. "
+                "Du faciliterar ceremonier, coachar teamen i agila principer och arbetar "
+                "med ständiga förbättringar.\n\n"
+                "Krav:\n"
+                "- Erfarenhet som Scrum Master\n"
+                "- CSM eller motsvarande\n"
+                "- God facilitering\n\n"
+                "Start: enligt överenskommelse. Omfattning: 100%.\n\n"
+                "Mvh,\nKonsultbolaget"
+            ),
+        },
+    },
+    {
         "subject": "Nyhetsbrev: De 5 hetaste trenderna inom AI 2026",
         "from": {"emailAddress": {"address": "newsletter@techblog.se"}},
         "receivedDateTime": "2026-05-17T06:00:00Z",
@@ -151,6 +172,42 @@ def select_cv(text: str) -> tuple[str, str]:
     if any(p.search(text) for p in _RTE_PATTERNS):
         return CV_RTE, "RTE/Delivery Manager"
     return CV_PL, "Projektledare"
+
+
+# ── Geo-prioritering ────────────────────────────────────────────────────────
+# Claude extraherar plats (fuzzy, läser brödtexten). Python beslutar prioritet
+# (deterministiskt, testbart). Claudes poäng rör fortfarande BARA roll/CV-match
+# — geografin styr bara vilken sektion uppdraget hamnar i, inte poängen.
+
+# Giltiga kategorier Claude förväntas returnera i geo_kategori.
+GEO_KATEGORIER = {"goteborg", "remote", "stockholm", "other", "unknown"}
+
+# Kategorier som ger hög prioritet på egen hand. Övriga blir hög prio bara om
+# remote_mojligt är True (t.ex. "Stockholm men remote OK").
+_HIGH_PRIORITY_GEO = {"goteborg", "remote"}
+
+
+def normalize_geo_kategori(raw) -> str:
+    """Defensiv normalisering av Claudes geo_kategori till en giltig kategori.
+    Lowercase + trim, mappar svenska tecken (göteborg→goteborg). Okänt eller
+    ogiltigt värde → 'unknown' så att resten av koden alltid har en giltig
+    kategori att arbeta med."""
+    if not raw or not isinstance(raw, str):
+        return "unknown"
+    cleaned = (
+        raw.strip().lower()
+        .replace("ö", "o").replace("å", "a").replace("ä", "a")
+    )
+    return cleaned if cleaned in GEO_KATEGORIER else "unknown"
+
+
+def classify_geo_priority(geo_kategori: str, remote_mojligt: bool) -> str:
+    """Returnerar 'hog' eller 'lag' baserat på geografi.
+    hög = Göteborg eller remote, ELLER remote_mojligt (distans räddar övrig ort).
+    låg = stockholm, other, unknown utan remote-möjlighet."""
+    if geo_kategori in _HIGH_PRIORITY_GEO or remote_mojligt:
+        return "hog"
+    return "lag"
 
 
 # ── Lokal prefilter: hoppa Claude för uppenbart icke-uppdrag-mejl ──────────
@@ -296,6 +353,54 @@ def _validate_keyword_matching() -> bool:
     return fails == 0
 
 
+def _validate_geo() -> bool:
+    """Smoke-test för normalize_geo_kategori + classify_geo_priority.
+    Kör med:
+        python -c "import match; assert match._validate_geo()"
+    """
+    norm_cases = [
+        # (rå-input från Claude, förväntad normaliserad kategori)
+        ("goteborg",   "goteborg"),
+        ("Göteborg",   "goteborg"),   # versaler + å/ö normaliseras
+        ("GÖTEBORG",   "goteborg"),
+        ("remote",     "remote"),
+        ("Remote",     "remote"),
+        ("stockholm",  "stockholm"),
+        ("Stockholm",  "stockholm"),
+        ("other",      "other"),
+        ("unknown",    "unknown"),
+        ("",           "unknown"),    # tomt → unknown
+        ("Malmö",      "unknown"),    # ogiltig kategori → unknown
+        ("skräp123",   "unknown"),    # godtyckligt skräp → unknown
+        (None,         "unknown"),    # None → unknown
+    ]
+    prio_cases = [
+        # (geo_kategori, remote_mojligt, förväntad prioritet)
+        ("goteborg",  False, "hog"),  # Göteborg → hög
+        ("remote",    False, "hog"),  # remote → hög
+        ("stockholm", True,  "hog"),  # Stockholm men remote möjligt → remote räddar
+        ("stockholm", False, "lag"),  # Stockholm på plats → låg
+        ("other",     False, "lag"),  # övrig ort → låg
+        ("unknown",   False, "lag"),  # okänd plats → låg
+        ("other",     True,  "hog"),  # remote_mojligt lyfter även övrig ort
+    ]
+    fails = 0
+    for raw, expected in norm_cases:
+        got = normalize_geo_kategori(raw)
+        ok = got == expected
+        mark = "✓" if ok else "✗ FEL"
+        if not ok: fails += 1
+        print(f"   {mark}  normalize({raw!r}) → {got}  (väntade: {expected})")
+    for kat, remote, expected in prio_cases:
+        got = classify_geo_priority(kat, remote)
+        ok = got == expected
+        mark = "✓" if ok else "✗ FEL"
+        if not ok: fails += 1
+        print(f"   {mark}  classify({kat!r}, remote={remote}) → {got}  (väntade: {expected})")
+    print(f"\n{'   ✅ Alla passerade' if fails == 0 else f'   ❌ {fails} fel'}")
+    return fails == 0
+
+
 # ── Microsoft Graph: hämta olästa mejl från senaste 24h ─────────────────────
 def fetch_emails(token: str) -> list[dict]:
     if not MAILBOX_UPN:
@@ -348,6 +453,13 @@ Ett mejl är ett uppdrag om innehållet beskriver en konkret rollförfrågan:
 roll/titel, kompetenskrav, omfattning, plats, eller startdatum. Nyhetsbrev,
 marknadsföring, statusrapporter och allmänna informationsmejl är INTE uppdrag.
 
+PLATS: Ange UPPDRAGETS ort enligt mejlet — aldrig kandidatens hemort eller
+orter som nämns i CV:t. Saknas ortsangivelse helt: sätt "plats": null och
+"geo_kategori": "unknown". Sätt "geo_kategori": "remote" endast om uppdraget
+uttryckligen är distans/remote utan krav på ort. Sätt "remote_mojligt": true
+om mejlet anger remote, hybrid eller distans i någon form. geo_kategori måste
+vara exakt en av: goteborg, remote, stockholm, other, unknown.
+
 KANDIDATENS CV ({cv_label}):
 {cv_text}
 
@@ -360,7 +472,10 @@ Om det är ett uppdrag, svara med JSON (inget annat, inga markdown-kodblock):
   "poang": <1-10>,
   "motivering": "<2-3 meningar om varför/varför inte du matchar>",
   "uppdragstyp": "<kort beskrivning av rollen>",
-  "nyckelkrav": ["<krav1>", "<krav2>", "<krav3>"]
+  "nyckelkrav": ["<krav1>", "<krav2>", "<krav3>"],
+  "plats": "<uppdragets ort exakt som den står i mejlet, t.ex. 'Göteborg (hybrid)'; null om plats saknas>",
+  "remote_mojligt": <true/false>,
+  "geo_kategori": "<goteborg | remote | stockholm | other | unknown>"
 }}"""
 
     # Dynamisk del — det här mejlet specifikt.
@@ -390,6 +505,14 @@ Innehåll:
         data["sender"]    = sender
         data["received"]  = email.get("receivedDateTime", "")
         data["cv_used"]   = cv_label
+        # Geo-fält: defensiv normalisering så rapporten alltid har giltiga värden
+        # även om Claude utelämnar något eller returnerar en ogiltig kategori.
+        data["plats"]          = data.get("plats") or "Okänd"
+        data["remote_mojligt"] = bool(data.get("remote_mojligt", False))
+        data["geo_kategori"]   = normalize_geo_kategori(data.get("geo_kategori"))
+        data["geo_prioritet"]  = classify_geo_priority(
+            data["geo_kategori"], data["remote_mojligt"]
+        )
         return data
     except json.JSONDecodeError as e:
         # Skilj på "verkligen inte relevant" och "parse-fel" i loggen.
@@ -399,18 +522,19 @@ Innehåll:
 
 
 # ── Bygg HTML-rapport ────────────────────────────────────────────────────────
-def build_report(matches: list[dict]) -> str:
-    if not matches:
-        return "<p>Inga relevanta uppdrag hittades i din inbox de senaste 24 timmarna.</p>"
-
-    matches.sort(key=lambda x: x.get("poang", 0), reverse=True)
-
-    rows = ""
-    for m in matches:
-        poang = m.get("poang", 0)
-        color = "#2d7a2d" if poang >= 7 else "#b8860b" if poang >= 4 else "#a0522d"
-        krav  = "".join(f"<li>{k}</li>" for k in m.get("nyckelkrav", []))
-        rows += f"""
+def _render_match_card(m: dict) -> str:
+    """Renderar ett uppdragskort. Poängfärgen speglar BARA roll/CV-match —
+    geografin syns på platsraden, inte i poängen."""
+    poang = m.get("poang", 0)
+    color = "#2d7a2d" if poang >= 7 else "#b8860b" if poang >= 4 else "#a0522d"
+    krav  = "".join(f"<li>{k}</li>" for k in m.get("nyckelkrav", []))
+    plats = m.get("plats", "Okänd")
+    remote_badge = (
+        ' <span style="background:#e8f4fd; color:#1565c0; border-radius:10px; '
+        'padding:1px 8px; font-size:12px;">remote möjligt</span>'
+        if m.get("remote_mojligt") else ""
+    )
+    return f"""
         <div style="border:1px solid #ddd; border-radius:8px; padding:16px; margin-bottom:16px;">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <strong style="font-size:16px;">{m['subject']}</strong>
@@ -418,13 +542,55 @@ def build_report(matches: list[dict]) -> str:
               {poang}/10
             </span>
           </div>
-          <div style="color:#666; font-size:13px; margin:4px 0 8px;">
-            Från: {m['sender']} &nbsp;|&nbsp; {m.get('uppdragstyp','')} &nbsp;|&nbsp; 
+          <div style="color:#666; font-size:13px; margin:4px 0 4px;">
+            Från: {m['sender']} &nbsp;|&nbsp; {m.get('uppdragstyp','')} &nbsp;|&nbsp;
             <em>CV: {m.get('cv_used','–')}</em>
+          </div>
+          <div style="color:#444; font-size:13px; margin:0 0 8px;">
+            📍 {plats}{remote_badge}
           </div>
           <p style="margin:8px 0;">{m['motivering']}</p>
           <ul style="margin:4px 0; padding-left:20px; color:#444;">{krav}</ul>
         </div>"""
+
+
+def _render_section(title: str, subtitle: str, items: list[dict]) -> str:
+    """Renderar en prioritetssektion. Tom lista → ingen sektion alls."""
+    if not items:
+        return ""
+    cards = "".join(_render_match_card(m) for m in items)
+    return f"""
+      <h3 style="color:#333; margin-top:28px;">{title}</h3>
+      <p style="color:#777; font-size:13px; margin-top:0;">{subtitle}</p>
+      {cards}"""
+
+
+def build_report(matches: list[dict]) -> str:
+    if not matches:
+        return "<p>Inga relevanta uppdrag hittades i din inbox de senaste 24 timmarna.</p>"
+
+    # Dela på geo-prioritet; sortera VAR sektion på poäng (roll/CV-match) desc.
+    high = sorted(
+        (m for m in matches if m.get("geo_prioritet") == "hog"),
+        key=lambda x: x.get("poang", 0), reverse=True,
+    )
+    low = sorted(
+        (m for m in matches if m.get("geo_prioritet") != "hog"),
+        key=lambda x: x.get("poang", 0), reverse=True,
+    )
+
+    sections = (
+        _render_section(
+            "🟢 Hög prio: Göteborg / remote",
+            "Uppdrag i Göteborg eller med distansmöjlighet.",
+            high,
+        )
+        + _render_section(
+            "⚪ Lägre prio: övrig plats",
+            "Stockholm, övriga orter eller okänd plats — visas men nedprioriterade.",
+            low,
+        )
+    )
 
     date_str = datetime.now().strftime("%d %b %Y, %H:%M")
     return f"""<!DOCTYPE html>
@@ -435,8 +601,9 @@ def build_report(matches: list[dict]) -> str:
 </head>
 <body style="font-family:sans-serif; max-width:700px; margin:auto; padding:20px;">
       <h2 style="color:#333;">🎯 CV-matchning – {date_str}</h2>
-      <p>Hittade <strong>{len(matches)}</strong> potentiella uppdrag:</p>
-      {rows}
+      <p>Hittade <strong>{len(matches)}</strong> potentiella uppdrag
+         ({len(high)} i Göteborg/remote, {len(low)} på övrig plats):</p>
+      {sections}
       <hr style="margin-top:32px;">
       <p style="color:#999; font-size:12px;">Genererad automatiskt av cv-matcher · GitHub Actions</p>
     </body></html>"""
