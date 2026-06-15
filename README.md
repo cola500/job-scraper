@@ -160,6 +160,21 @@ PYTHONPATH=src .venv/bin/python -m enrich   # candidate-domain-extraktion
 
 ## Drift
 
+### Kill switch – slå på/av utan kodändring
+
+Den dagliga `match`-pipelinen styrs av en **repository variable** (inte en secret):
+
+**Slå på:** Settings → Secrets and variables → Actions → **Variables** → New variable →
+`JOB_SCRAPER_ENABLED` = `true`
+
+**Slå av:** sätt `JOB_SCRAPER_ENABLED` = `false` (eller ta bort variabeln helt).
+
+Beteende:
+- **Schemalagd körning** (cron) körs *bara* om `JOB_SCRAPER_ENABLED == 'true'`. Saknas variabeln, eller är den något annat än `true`, hoppas körningen över och loggen visar `Job scraper disabled by JOB_SCRAPER_ENABLED`.
+- **Manuell körning** (`workflow_dispatch` / "Run workflow"-knappen / `gh workflow run`) **bypassar** flaggan och körs alltid — så att du kan test-köra även när scrapern är avstängd. Vill du att även manuell körning ska respektera flaggan, ändra `if`-villkoret i `.github/workflows/match.yml` till enbart `vars.JOB_SCRAPER_ENABLED == 'true'`.
+
+> **Secret vs Variable:** *Secrets* är krypterade och maskeras i loggar — använd dem för känsliga värden (API-nycklar, lösenord). *Variables* är klartext och syns i loggar — använd dem för icke-hemlig konfiguration som på/av-flaggor. Kill switchen är inte hemlig, därför en Variable.
+
 ### Trigga manuellt
 
 ```bash
