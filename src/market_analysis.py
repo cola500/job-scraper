@@ -18,6 +18,7 @@ import time
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from claude_client import (
     call_claude,
@@ -63,6 +64,10 @@ CLAUDE_MODEL          = os.environ.get("CLAUDE_MODEL", "claude-sonnet-4-20250514
 MAX_ADS_PER_ANALYSIS  = int(os.environ.get("MAX_ADS_PER_ANALYSIS",  "40"))
 # Maxlängd på varje annons-text (chars). Långa annonser tar lätt 2000+ tkn var.
 MAX_AD_DESC_CHARS     = int(os.environ.get("MAX_AD_DESC_CHARS",     "1500"))
+
+# Användarvända tider i svensk lokal tid. ZoneInfo hanterar DST automatiskt
+# (CET/CEST) — ingen hårdkodad offset. Actions kör i UTC internt.
+STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 
 
 # ── Läs in båda CV-versionerna från data/-katalogen ────────────────────────
@@ -358,7 +363,7 @@ def _render_cv_section(cv_data: dict, cv_label: str) -> str:
 
 def build_report(analysis: dict, num_ads: int) -> str:
     """Bygger jämförande HTML-rapport från en analys som innehåller båda CV-perspektiven."""
-    date_str = datetime.now().strftime("%d %b %Y")
+    date_str = datetime.now(STOCKHOLM_TZ).strftime("%d %b %Y")
     pl_data  = analysis.get("som_pl", {})
     rte_data = analysis.get("som_rte", {})
     pl_mg    = pl_data.get("matchningsgrad", 0)
@@ -421,7 +426,7 @@ def send_email(html: str, pl_mg: int, rte_mg: int) -> bool:
         print("⚠️  EMAIL_TO eller MAILBOX_UPN saknas — hoppar över mejlutskick.")
         return False
 
-    week = datetime.now().isocalendar()[1]
+    week = datetime.now(STOCKHOLM_TZ).isocalendar()[1]
     token = get_graph_token()
     send_mail(
         token=token,
@@ -464,6 +469,8 @@ def parse_args() -> argparse.Namespace:
 
 def main():
     args = parse_args()
+
+    print(f"🕒 Generated: {datetime.now(STOCKHOLM_TZ).strftime('%Y-%m-%d %H:%M %Z')}")
 
     if args.test:
         print("🧪 Testläge — använder TEST_ADS istället för Jobtech/LinkedIn")
