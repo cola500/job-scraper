@@ -14,6 +14,7 @@ import re
 import sys
 import requests
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from claude_client import (
     call_claude,
@@ -55,6 +56,11 @@ MAX_EMAILS_PER_RUN    = int(os.environ.get("MAX_EMAILS_PER_RUN",    "20"))
 # Mailbody trunkeras innan Claude — 1500 tecken räcker normalt för
 # klassificering och poängsättning. Halverar input-kostnaden per mejl.
 MAX_MAIL_BODY_CHARS   = int(os.environ.get("MAX_MAIL_BODY_CHARS",   "1500"))
+
+# Alla användarvända tider visas i svensk lokal tid. ZoneInfo hanterar DST
+# automatiskt (CET vintertid / CEST sommartid) — ingen hårdkodad +1/+2.
+# GitHub Actions kör fortfarande i UTC internt; bara visningen konverteras.
+STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 
 # Läs in båda CV-versionerna från data/-katalogen
 def _read(filename):
@@ -632,7 +638,7 @@ def build_report(matches: list[dict]) -> str:
         )
     )
 
-    date_str = datetime.now().strftime("%d %b %Y, %H:%M")
+    date_str = datetime.now(STOCKHOLM_TZ).strftime("%d %b %Y, %H:%M %Z")
     return f"""<!DOCTYPE html>
 <html lang="sv">
 <head>
@@ -700,6 +706,8 @@ def parse_args() -> argparse.Namespace:
 
 def main():
     args = parse_args()
+
+    print(f"🕒 Generated: {datetime.now(STOCKHOLM_TZ).strftime('%Y-%m-%d %H:%M %Z')}")
 
     if args.test:
         print("🧪 Testläge — använder TEST_EMAILS istället för Graph API")
